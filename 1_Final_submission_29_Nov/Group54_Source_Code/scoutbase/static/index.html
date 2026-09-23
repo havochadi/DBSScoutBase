@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scoutbase · Football scouting on PostgreSQL + MongoDB</title>
+  <meta name="description" content="INF2003 Group 54 - polyglot football scouting and squad-building platform">
+  <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+  <script>
+    try { const t = localStorage.getItem('sb-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#/">
+        <img src="img/favicon.svg" alt="" width="30" height="30">
+        <span><b>Scoutbase</b><small>INF2003 · Group 54</small></span>
+      </a>
+      <nav id="nav"></nav>
+      <div class="sidebar-foot">
+        <div class="asof" id="asof">Loading data…</div>
+        <button class="btn ghost sm" id="theme-toggle" type="button" aria-label="Toggle light or dark theme">◐ Theme</button>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open navigation">☰</button>
+        <div class="search" id="global-search"></div>
+        <div class="topbar-right">
+          <button class="btn ghost trace-btn" id="trace-btn" type="button" title="Show every SQL and MongoDB query behind this page">
+            <span class="dot pg"></span><span class="dot mongo"></span> Under the hood <span class="count" id="trace-count">0</span>
+          </button>
+          <div id="user-slot"></div>
+        </div>
+      </header>
+      <section id="view" class="view" tabindex="-1"></section>
+    </div>
+    <aside class="drawer" id="drawer" aria-label="Query trace">
+      <div class="drawer-head">
+        <div><b>Under the hood</b><small>Queries executed for the requests on this page</small></div>
+        <button class="icon-btn" id="drawer-close" aria-label="Close">✕</button>
+      </div>
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+  </div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <script src="vendor/chart.umd.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

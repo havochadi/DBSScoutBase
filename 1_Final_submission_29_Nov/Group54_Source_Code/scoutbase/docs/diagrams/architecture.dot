@@ -1,0 +1,29 @@
+digraph A {
+  graph [rankdir=TB, splines=spline, nodesep=0.45, ranksep=0.45, pad=0.2, fontname="Carlito", bgcolor="white"];
+  node [shape=box, style="rounded,filled", fontname="Carlito", fontsize=16, color="#9d9c96", fillcolor="#f6f6f3", fontcolor="#1d1d1b", margin="0.18,0.10"];
+  edge [color="#8a8984", fontname="Carlito", fontsize=14, fontcolor="#52514e", penwidth=1.2];
+
+  subgraph cluster_src { label=<<B>Real-world data</B>>; fontsize=16; color="#d9d8d2"; style="rounded";
+    tm [label=<<B>Transfermarkt data lake</B><BR/><FONT POINT-SIZE="14">11 CSV files, 1.1 GB</FONT>>];
+    sb [label=<<B>StatsBomb Open Data</B><BR/><FONT POINT-SIZE="14">JSON events, lineups</FONT>>];
+  }
+  etl [label=<<B>ETL pipeline (Python)</B><BR/><FONT POINT-SIZE="14">download · clean · transform<BR/>entity resolution · load (COPY, bulk)</FONT>>, fillcolor="#fbf8ee", color="#c9b779"];
+
+  subgraph cluster_db { label=<<B>Databases</B>>; fontsize=16; color="#d9d8d2"; style="rounded";
+    pg [label=<<B>PostgreSQL</B><BR/><FONT POINT-SIZE="14">29 tables · views · triggers<BR/>functions · row-level security</FONT>>, fillcolor="#eef4fc", color="#2a78d6"];
+    mg [label=<<B>MongoDB</B><BR/><FONT POINT-SIZE="14">10 collections · validators<BR/>2d / text indexes · pipelines</FONT>>, fillcolor="#fdf1eb", color="#eb6834"];
+  }
+  api [label=<<B>FastAPI back end</B><BR/><FONT POINT-SIZE="14">83 operations · JWT auth<BR/>query-trace middleware</FONT>>, fillcolor="#f4faf4", color="#6aa86a"];
+  ui [label=<<B>Web UI (browser)</B><BR/><FONT POINT-SIZE="14">19 pages · SVG pitch · charts<BR/>"Under the hood" drawer</FONT>>, fillcolor="#f4faf4", color="#6aa86a"];
+  bench [label=<<B>Benchmark runner</B><BR/><FONT POINT-SIZE="14">same data, same parameters</FONT>>, fillcolor="#f8f5fb", color="#9b86c0"];
+
+  tm -> etl; sb -> etl;
+  etl -> pg [label="relational core"];
+  etl -> mg [label="events + derived docs"];
+  pg -> mg [label="player documents,\nteammate graph", style=dashed];
+  pg -> api [label="app role (RLS)", dir=both];
+  mg -> api [label="app user (CRUD only)", dir=both];
+  api -> ui [label="JSON + query trace", dir=both];
+  pg -> bench [style=dotted, dir=both]; mg -> bench [style=dotted, dir=both];
+  {rank=same; api; bench}
+}

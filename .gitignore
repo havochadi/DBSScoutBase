@@ -1,0 +1,7 @@
+# Combined zip is redundant with the extracted Group54_Source_Code/ folder
+1_Final_submission_29_Nov/Group54_Source_Code.zip
+
+# Python
+__pycache__/
+*.pyc
+.venv/

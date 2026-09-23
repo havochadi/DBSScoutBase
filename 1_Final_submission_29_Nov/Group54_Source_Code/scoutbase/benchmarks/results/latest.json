@@ -1,0 +1,799 @@
+{
+ "environment": {
+  "timestamp": "2026-09-23T02:22:56+00:00",
+  "python": "3.11.15",
+  "os": "Linux-6.18.44-fc-v37-x86_64-with-glibc2.39",
+  "cpus": 2,
+  "ram_gb": 8.4,
+  "postgres": "16.13 (Ubuntu 16.13-0ubuntu0.24.04.1)",
+  "mongodb": "3.6.8",
+  "pg_shared_buffers": "1536MB",
+  "warmup": {
+   "postgres": "pg_prewarm: 140,896 pages in 0.1 s",
+   "mongodb": "full collection pass in 1.4 s"
+  },
+  "mongo_cache_gb": 1.5,
+  "repeats": 3
+ },
+ "reads": {
+  "profile_read": {
+   "postgres": {
+    "median_ms": 0.64,
+    "mean_ms": 0.687,
+    "p95_ms": 1.114,
+    "min_ms": 0.257,
+    "max_ms": 3.593,
+    "avg_rows": 1.0,
+    "n": 600,
+    "runs_median_ms": [
+     0.646,
+     0.64,
+     0.413
+    ],
+    "spread_pct": 36.4
+   },
+   "mongodb": {
+    "median_ms": 0.191,
+    "mean_ms": 0.233,
+    "p95_ms": 0.464,
+    "min_ms": 0.157,
+    "max_ms": 0.899,
+    "avg_rows": 1.0,
+    "n": 600,
+    "runs_median_ms": [
+     0.191,
+     0.433,
+     0.159
+    ],
+    "spread_pct": 143.5
+   },
+   "winner": "mongodb",
+   "speedup": 3.35,
+   "consistent_winner": true
+  },
+  "match_events": {
+   "postgres": {
+    "median_ms": 30.875,
+    "mean_ms": 32.882,
+    "p95_ms": 51.554,
+    "min_ms": 21.021,
+    "max_ms": 57.251,
+    "avg_rows": 3523.7,
+    "n": 90,
+    "runs_median_ms": [
+     31.638,
+     30.21,
+     30.875
+    ],
+    "spread_pct": 4.6
+   },
+   "mongodb": {
+    "median_ms": 26.566,
+    "mean_ms": 30.202,
+    "p95_ms": 47.166,
+    "min_ms": 18.78,
+    "max_ms": 50.549,
+    "avg_rows": 3523.7,
+    "n": 90,
+    "runs_median_ms": [
+     28.364,
+     26.518,
+     26.566
+    ],
+    "spread_pct": 6.9
+   },
+   "winner": "mongodb",
+   "speedup": 1.16,
+   "consistent_winner": true
+  },
+  "xg_leaders": {
+   "postgres": {
+    "median_ms": 7.212,
+    "mean_ms": 7.267,
+    "p95_ms": 7.905,
+    "min_ms": 6.529,
+    "max_ms": 8.21,
+    "avg_rows": 20.0,
+    "n": 45,
+    "runs_median_ms": [
+     7.549,
+     7.212,
+     6.447
+    ],
+    "spread_pct": 15.3
+   },
+   "mongodb": {
+    "median_ms": 24.492,
+    "mean_ms": 24.961,
+    "p95_ms": 27.702,
+    "min_ms": 21.471,
+    "max_ms": 33.428,
+    "avg_rows": 20.0,
+    "n": 45,
+    "runs_median_ms": [
+     26.286,
+     24.492,
+     20.231
+    ],
+    "spread_pct": 24.7
+   },
+   "winner": "postgres",
+   "speedup": 3.4,
+   "consistent_winner": true
+  },
+  "pass_network": {
+   "postgres": {
+    "median_ms": 1.212,
+    "mean_ms": 1.312,
+    "p95_ms": 2.009,
+    "min_ms": 0.752,
+    "max_ms": 2.251,
+    "avg_rows": 51.2,
+    "n": 180,
+    "runs_median_ms": [
+     1.356,
+     1.212,
+     1.049
+    ],
+    "spread_pct": 25.3
+   },
+   "mongodb": {
+    "median_ms": 3.329,
+    "mean_ms": 3.327,
+    "p95_ms": 4.189,
+    "min_ms": 2.45,
+    "max_ms": 4.782,
+    "avg_rows": 51.2,
+    "n": 180,
+    "runs_median_ms": [
+     3.329,
+     3.372,
+     3.096
+    ],
+    "spread_pct": 8.3
+   },
+   "winner": "postgres",
+   "speedup": 2.75,
+   "consistent_winner": true
+  },
+  "zone_shots": {
+   "postgres": {
+    "median_ms": 1.143,
+    "mean_ms": 1.857,
+    "p95_ms": 6.079,
+    "min_ms": 0.142,
+    "max_ms": 8.774,
+    "avg_rows": 656.2,
+    "n": 180,
+    "runs_median_ms": [
+     1.529,
+     0.869,
+     1.143
+    ],
+    "spread_pct": 57.7
+   },
+   "mongodb": {
+    "median_ms": 2.537,
+    "mean_ms": 4.244,
+    "p95_ms": 12.352,
+    "min_ms": 0.512,
+    "max_ms": 28.381,
+    "avg_rows": 656.2,
+    "n": 180,
+    "runs_median_ms": [
+     3.734,
+     1.256,
+     2.537
+    ],
+    "spread_pct": 97.7
+   },
+   "winner": "postgres",
+   "speedup": 2.22,
+   "consistent_winner": true
+  },
+  "zone_spatial": {
+   "postgres": {
+    "median_ms": 4.49,
+    "mean_ms": 4.814,
+    "p95_ms": 8.435,
+    "min_ms": 1.923,
+    "max_ms": 13.036,
+    "avg_rows": 656.2,
+    "n": 180,
+    "runs_median_ms": [
+     4.586,
+     4.49,
+     3.743
+    ],
+    "spread_pct": 18.8
+   },
+   "mongodb": {
+    "median_ms": 17.771,
+    "mean_ms": 20.352,
+    "p95_ms": 38.028,
+    "min_ms": 5.541,
+    "max_ms": 48.477,
+    "avg_rows": 656.2,
+    "n": 180,
+    "runs_median_ms": [
+     18.665,
+     17.656,
+     17.771
+    ],
+    "spread_pct": 5.7
+   },
+   "winner": "postgres",
+   "speedup": 3.96,
+   "consistent_winner": true
+  },
+  "zone_count": {
+   "postgres": {
+    "median_ms": 2.566,
+    "mean_ms": 2.494,
+    "p95_ms": 4.739,
+    "min_ms": 0.857,
+    "max_ms": 4.854,
+    "avg_rows": 6069.1,
+    "n": 90,
+    "runs_median_ms": [
+     2.566,
+     2.665,
+     2.064
+    ],
+    "spread_pct": 23.4
+   },
+   "mongodb": {
+    "median_ms": 3.454,
+    "mean_ms": 3.75,
+    "p95_ms": 7.11,
+    "min_ms": 1.002,
+    "max_ms": 9.315,
+    "avg_rows": 6069.1,
+    "n": 90,
+    "runs_median_ms": [
+     2.971,
+     4.362,
+     3.454
+    ],
+    "spread_pct": 40.3
+   },
+   "winner": "postgres",
+   "speedup": 1.35,
+   "consistent_winner": true
+  },
+  "graph_2hop": {
+   "postgres": {
+    "median_ms": 0.712,
+    "mean_ms": 0.868,
+    "p95_ms": 1.654,
+    "min_ms": 0.381,
+    "max_ms": 2.542,
+    "avg_rows": 181.9,
+    "n": 120,
+    "runs_median_ms": [
+     1.123,
+     0.712,
+     0.646
+    ],
+    "spread_pct": 67.0
+   },
+   "mongodb": {
+    "median_ms": 1.977,
+    "mean_ms": 2.579,
+    "p95_ms": 5.705,
+    "min_ms": 0.874,
+    "max_ms": 8.368,
+    "avg_rows": 181.9,
+    "n": 120,
+    "runs_median_ms": [
+     1.977,
+     2.215,
+     1.846
+    ],
+    "spread_pct": 18.7
+   },
+   "winner": "postgres",
+   "speedup": 2.78,
+   "consistent_winner": true
+  },
+  "name_search": {
+   "postgres": {
+    "median_ms": 0.742,
+    "mean_ms": 1.057,
+    "p95_ms": 2.186,
+    "min_ms": 0.299,
+    "max_ms": 3.996,
+    "avg_rows": 33.4,
+    "n": 180,
+    "runs_median_ms": [
+     0.753,
+     0.628,
+     0.742
+    ],
+    "spread_pct": 16.8
+   },
+   "mongodb": {
+    "median_ms": 14.827,
+    "mean_ms": 12.375,
+    "p95_ms": 16.882,
+    "min_ms": 1.397,
+    "max_ms": 19.221,
+    "avg_rows": 33.4,
+    "n": 180,
+    "runs_median_ms": [
+     14.827,
+     13.443,
+     14.861
+    ],
+    "spread_pct": 9.6
+   },
+   "winner": "postgres",
+   "speedup": 19.98,
+   "consistent_winner": true
+  }
+ },
+ "throughput": {
+  "profile_read": {
+   "postgres": {
+    "ops": 17729,
+    "ops_per_sec": 3545.8,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     3545.8,
+     3544.6,
+     3582.4
+    ],
+    "spread_pct": 1.1
+   },
+   "mongodb": {
+    "ops": 28001,
+    "ops_per_sec": 5648.2,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     5600.2,
+     5648.2,
+     6018.2
+    ],
+    "spread_pct": 7.4
+   }
+  },
+  "zone_shots": {
+   "postgres": {
+    "ops": 6169,
+    "ops_per_sec": 1233.8,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     1233.8,
+     1145.0,
+     1266.6
+    ],
+    "spread_pct": 9.9
+   },
+   "mongodb": {
+    "ops": 2222,
+    "ops_per_sec": 494.6,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     444.4,
+     494.6,
+     497.6
+    ],
+    "spread_pct": 10.8
+   }
+  },
+  "pass_network": {
+   "postgres": {
+    "ops": 8598,
+    "ops_per_sec": 1737.4,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     1719.6,
+     1737.4,
+     1763.8
+    ],
+    "spread_pct": 2.5
+   },
+   "mongodb": {
+    "ops": 2625,
+    "ops_per_sec": 540.6,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     525.0,
+     540.6,
+     560.0
+    ],
+    "spread_pct": 6.5
+   }
+  },
+  "graph_2hop": {
+   "postgres": {
+    "ops": 12515,
+    "ops_per_sec": 2503.0,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     2503.0,
+     2472.2,
+     2537.4
+    ],
+    "spread_pct": 2.6
+   },
+   "mongodb": {
+    "ops": 3816,
+    "ops_per_sec": 768.0,
+    "clients": 8,
+    "mode": "processes",
+    "runs": [
+     763.2,
+     777.6,
+     768.0
+    ],
+    "spread_pct": 1.9
+   }
+  }
+ },
+ "bulk_insert": {
+  "postgres_copy": {
+   "rows": 50000,
+   "seconds": 0.269,
+   "rows_per_sec": 185696,
+   "runs": [
+    185696,
+    185747,
+    176100
+   ],
+   "spread_pct": 5.2
+  },
+  "postgres_insert": {
+   "rows": 50000,
+   "seconds": 0.636,
+   "rows_per_sec": 78593,
+   "runs": [
+    78593,
+    77143,
+    81516
+   ],
+   "spread_pct": 5.6
+  },
+  "mongodb_insert_many": {
+   "rows": 50000,
+   "seconds": 0.432,
+   "rows_per_sec": 103580,
+   "runs": [
+    115733,
+    100908,
+    103580
+   ],
+   "spread_pct": 14.3
+  }
+ },
+ "point_updates": {
+  "postgres_durable": {
+   "n": 1000,
+   "median_ms": 0.574,
+   "mean_ms": 0.584,
+   "p95_ms": 0.839,
+   "min_ms": 0.352,
+   "max_ms": 3.569,
+   "ops_per_sec": 1632,
+   "runs": [
+    1714,
+    1632,
+    1602
+   ],
+   "spread_pct": 6.9
+  },
+  "postgres_async_commit": {
+   "n": 1000,
+   "median_ms": 0.213,
+   "mean_ms": 0.236,
+   "p95_ms": 0.343,
+   "min_ms": 0.187,
+   "max_ms": 1.252,
+   "ops_per_sec": 4245,
+   "runs": [
+    4245,
+    4540,
+    3753
+   ],
+   "spread_pct": 18.5
+  },
+  "mongodb_journaled": {
+   "n": 1000,
+   "median_ms": 0.564,
+   "mean_ms": 0.504,
+   "p95_ms": 0.906,
+   "min_ms": 0.269,
+   "max_ms": 3.337,
+   "ops_per_sec": 1614,
+   "runs": [
+    1983,
+    1614,
+    1572
+   ],
+   "spread_pct": 25.5
+  },
+  "mongodb_default": {
+   "n": 1000,
+   "median_ms": 0.148,
+   "mean_ms": 0.162,
+   "p95_ms": 0.214,
+   "min_ms": 0.137,
+   "max_ms": 0.547,
+   "ops_per_sec": 6158,
+   "runs": [
+    6178,
+    6158,
+    5885
+   ],
+   "spread_pct": 4.8
+  }
+ },
+ "workloads": {
+  "profile_read": {
+   "title": "Player profile page",
+   "category": "read",
+   "question": "Load one player with club, nationalities, full value history, transfers and injuries.",
+   "sql": "SELECT json_build_object( '_id', p.player_id, 'name', p.name, 'dob', p.date_of_birth, 'position', p.position, 'club', json_build_object('id', c.club_id, 'name', c.name, 'league', c.league_id), 'nationalities', (SELECT json_agg(co.name ORDER BY pc.is_primary DESC) FROM player_citizenships pc JOIN countries co USING (country_id) WHERE pc.player_id = p.player_id), 'market', json_build_object('current', p.market_value_eur, 'peak', p.peak_value_eur, 'history', (SELECT json_agg(json_build_object('d', v.valuation_date, 'v', v.value_eur) ORDER BY v.valuation_date) FROM market_valuations v WHERE v.player_id = p.player_id)), 'transfers', (SELECT json_agg(json_build_object('date', t.transfer_date, 'kind', t.kind, 'from', fc.name, 'to', tc.name, 'fee', t.fee_eur) ORDER BY t.transfer_date) FROM transfers t JOIN clubs fc ON fc.club_id = t.from_club_id JOIN clubs tc ON tc.club_id = t.to_club_id WHERE t.player_id = p.player_id), 'injuries', (SELECT json_agg(json_build_object('injury', i.injury, 'from', i.from_date, 'days', i.days_missed) ORDER BY i.from_date) FROM injuries i WHERE i.player_id = p.player_id)) FROM players p LEFT JOIN clubs c ON c.club_id = p.current_club_id WHERE p.player_id = %s",
+   "mql": "db.player_docs.findOne({_id: <id>})  // history, transfers, injuries embedded"
+  },
+  "match_events": {
+   "title": "Full match event stream",
+   "category": "read",
+   "question": "Fetch all ~3,500 events of one match in order.",
+   "sql": "SELECT event_id, idx, period, minute, second, type, team_id, player_id, x, y, end_x, end_y, outcome, xg, details FROM bench.sb_events WHERE match_id = %s ORDER BY idx",
+   "mql": "db.events.find({match_id: <id>}).sort({idx: 1})"
+  },
+  "xg_leaders": {
+   "title": "xG leaderboard (aggregation)",
+   "category": "aggregate",
+   "question": "Group all 823k events: top 20 players by total expected goals.",
+   "sql": "SELECT player_id, max(player) AS player, count(*) AS shots, sum(xg) AS xg, count(*) FILTER (WHERE outcome = 'Goal') AS goals FROM bench.sb_events WHERE type = 'Shot' GROUP BY player_id ORDER BY xg DESC LIMIT 20",
+   "mql": "db.events.aggregate([{$match:{type:'Shot'}}, {$group:{_id:'$player.id', xg:{$sum:'$xg'}, ...}}, {$sort:{xg:-1}}, {$limit:20}])"
+  },
+  "pass_network": {
+   "title": "Pass network (group by pairs)",
+   "category": "aggregate",
+   "question": "Completed passes between each passer/receiver pair for one team in one match.",
+   "sql": "SELECT player_id, (details -> 'pass' -> 'recipient' ->> 'id')::int AS recipient, count(*) AS n FROM bench.sb_events WHERE match_id = %s AND team_id = %s AND type = 'Pass' AND outcome = 'Complete' GROUP BY 1, 2 HAVING count(*) >= 3 ORDER BY n DESC",
+   "mql": "db.events.aggregate([{$match:{match_id, 'team.id', type:'Pass', outcome:'Complete'}}, {$group:{_id:{a:'$player.id', b:'$pass.recipient.id'}, n:{$sum:1}}}, {$match:{n:{$gte:3}}}])"
+  },
+  "zone_shots": {
+   "title": "Pitch-zone shots (B-tree range)",
+   "category": "spatial",
+   "question": "All shots inside a random rectangle, using a composite (type, x, y) B-tree in both engines.",
+   "sql": "SELECT event_id, x, y, xg, outcome FROM bench.sb_events WHERE type = 'Shot' AND x BETWEEN %s AND %s AND y BETWEEN %s AND %s",
+   "mql": "db.events.find({type:'Shot', 'loc.0':{$gte:x1,$lte:x2}, 'loc.1':{$gte:y1,$lte:y2}})  // index {type, loc.0, loc.1}"
+  },
+  "zone_spatial": {
+   "title": "Pitch-zone shots (spatial index)",
+   "category": "spatial",
+   "question": "The same rectangle query through each engine's spatial index: GiST over point(x, y) vs the 2d geohash index.",
+   "sql": "SELECT event_id, x, y, xg, outcome FROM bench.sb_events WHERE type = 'Shot' AND point(x, y) <@ box(point(%s, %s), point(%s, %s))",
+   "mql": "db.events.find({loc:{$geoWithin:{$box:[[x1,y1],[x2,y2]]}}, type:'Shot'}).hint('loc_2d_type')"
+  },
+  "zone_count": {
+   "title": "Pitch-zone pass count",
+   "category": "spatial",
+   "question": "Count every pass that started inside a random rectangle (large result sets, count only).",
+   "sql": "SELECT count(*) FROM bench.sb_events WHERE type = 'Pass' AND x BETWEEN %s AND %s AND y BETWEEN %s AND %s",
+   "mql": "db.events.countDocuments({type:'Pass', 'loc.0':{$gte:x1,$lte:x2}, 'loc.1':{$gte:y1,$lte:y2}})"
+  },
+  "graph_2hop": {
+   "title": "Teammate network (2 hops)",
+   "category": "graph",
+   "question": "How many players are within two 'shared dressing room' hops of a player?",
+   "sql": "SELECT count(*) FROM teammate_network(%s, 2) WHERE depth > 0",
+   "mql": "db.teammate_graph.aggregate([{$match:{_id}}, {$graphLookup:{from:'teammate_graph', startWith:'$mates', connectFromField:'mates', connectToField:'_id', maxDepth:1, as:'reach'}}])"
+  },
+  "name_search": {
+   "title": "Substring name search",
+   "category": "search",
+   "question": "Find players whose name contains a 4-letter fragment (e.g. 'bapp').",
+   "sql": "SELECT player_id, name FROM players WHERE market_value_eur > 0 AND search_text LIKE '%%' || %s || '%%' LIMIT 50",
+   "mql": "db.player_docs.find({search: {$regex: '<frag>'}}, {name: 1}).limit(50)  // same accent-free text; index on search"
+  }
+ },
+ "index_ablation": {
+  "zone_shots": {
+   "postgres_indexed": {
+    "n": 25,
+    "median_ms": 1.019,
+    "mean_ms": 2.002,
+    "p95_ms": 7.951,
+    "min_ms": 0.375,
+    "max_ms": 10.156
+   },
+   "mongodb_indexed": {
+    "n": 25,
+    "median_ms": 2.571,
+    "mean_ms": 17.942,
+    "p95_ms": 76.767,
+    "min_ms": 0.82,
+    "max_ms": 133.186
+   },
+   "postgres_full_scan": {
+    "n": 25,
+    "median_ms": 86.655,
+    "mean_ms": 88.12,
+    "p95_ms": 102.715,
+    "min_ms": 79.984,
+    "max_ms": 107.231
+   },
+   "mongodb_full_scan": {
+    "n": 25,
+    "median_ms": 251.513,
+    "mean_ms": 260.671,
+    "p95_ms": 331.95,
+    "min_ms": 222.598,
+    "max_ms": 357.915
+   }
+  },
+  "match_events": {
+   "postgres_indexed": {
+    "n": 25,
+    "median_ms": 32.067,
+    "mean_ms": 32.617,
+    "p95_ms": 50.015,
+    "min_ms": 22.467,
+    "max_ms": 51.025
+   },
+   "mongodb_indexed": {
+    "n": 25,
+    "median_ms": 25.013,
+    "mean_ms": 28.768,
+    "p95_ms": 41.783,
+    "min_ms": 17.945,
+    "max_ms": 44.729
+   },
+   "postgres_full_scan": {
+    "n": 25,
+    "median_ms": 98.105,
+    "mean_ms": 100.439,
+    "p95_ms": 113.98,
+    "min_ms": 84.315,
+    "max_ms": 120.879
+   },
+   "mongodb_full_scan": {
+    "n": 25,
+    "median_ms": 237.715,
+    "mean_ms": 238.207,
+    "p95_ms": 256.488,
+    "min_ms": 212.865,
+    "max_ms": 257.92
+   }
+  }
+ },
+ "storage": {
+  "postgres": {
+   "table_mb": 352.5,
+   "index_mb": 209.7,
+   "total_mb": 562.3
+  },
+  "mongodb": {
+   "data_mb": 532.0,
+   "storage_mb": 157.9,
+   "index_mb": 114.3,
+   "total_mb": 272.2
+  }
+ },
+ "plans": {
+  "pg_zone_shots": "Bitmap Heap Scan on sb_events (actual rows=3600 loops=1)\n  Recheck Cond: ((type = 'Shot'::text) AND (x >= '102'::double precision) AND (x <= '120'::double precision) AND (y >= '18'::double precision) AND (y <= '62'::double precision))\n  Heap Blocks: exact=3259\n  ->  Bitmap Index Scan on ix_bev_type_xy (actual rows=3600 loops=1)\n        Index Cond: ((type = 'Shot'::text) AND (x >= '102'::double precision) AND (x <= '120'::double precision) AND (y >= '18'::double precision) AND (y <= '62'::double precision))\nPlanning Time: 0.134 ms\nExecution Time: 6.059 ms",
+  "pg_zone_spatial": "Bitmap Heap Scan on sb_events (actual rows=3600 loops=1)\n  Recheck Cond: ((point(x, y) <@ '(120,62),(102,18)'::box) AND (type = 'Shot'::text))\n  Heap Blocks: exact=3259\n  ->  BitmapAnd (actual rows=0 loops=1)\n        ->  Bitmap Index Scan on ix_bev_point (actual rows=31095 loops=1)\n              Index Cond: (point(x, y) <@ '(120,62),(102,18)'::box)\n        ->  Bitmap Index Scan on ix_bev_type_xy (actual rows=5784 loops=1)\n              Index Cond: (type = 'Shot'::text)\nPlanning Time: 0.102 ms\nExecution Time: 9.670 ms",
+  "pg_name_search": "Limit (actual rows=2 loops=1)\n  ->  Bitmap Heap Scan on players (actual rows=2 loops=1)\n        Recheck Cond: (search_text ~~ '%bapp%'::text)\n        Rows Removed by Index Recheck: 1\n        Filter: ((market_value_eur)::bigint > 0)\n        Rows Removed by Filter: 1\n        Heap Blocks: exact=10\n        ->  Bitmap Index Scan on ix_players_search_trgm (actual rows=10 loops=1)\n              Index Cond: (search_text ~~ '%bapp%'::text)\nPlanning Time: 0.137 ms\nExecution Time: 0.152 ms",
+  "pg_partition_pruning": "Aggregate (actual rows=1 loops=1)\n  ->  Append (actual rows=45840 loops=1)\n        ->  Seq Scan on market_valuations_p2025 market_valuations_1 (actual rows=45840 loops=1)\n              Filter: (valuation_date >= '2025-01-01'::date)\n        ->  Seq Scan on market_valuations_pdefault market_valuations_2 (actual rows=0 loops=1)\n              Filter: (valuation_date >= '2025-01-01'::date)\nPlanning Time: 0.173 ms\nExecution Time: 3.474 ms",
+  "mongo_zone_shots": {
+   "winningPlan": {
+    "stage": "FETCH",
+    "inputStage": {
+     "stage": "IXSCAN",
+     "keyPattern": {
+      "type": 1,
+      "loc.0": 1,
+      "loc.1": 1
+     },
+     "indexName": "type_x_y",
+     "isMultiKey": false,
+     "multiKeyPaths": {
+      "type": [],
+      "loc.0": [],
+      "loc.1": []
+     },
+     "isUnique": false,
+     "isSparse": false,
+     "isPartial": false,
+     "indexVersion": 2,
+     "direction": "forward",
+     "indexBounds": {
+      "type": [
+       "[\"Shot\", \"Shot\"]"
+      ],
+      "loc.0": [
+       "[102, 120]"
+      ],
+      "loc.1": [
+       "[18, 62]"
+      ]
+     }
+    }
+   },
+   "totalKeysExamined": 3640,
+   "totalDocsExamined": 3600,
+   "nReturned": 3600,
+   "executionTimeMillis": 11
+  },
+  "mongo_zone_spatial": {
+   "winningPlan": {
+    "stage": "FETCH",
+    "filter": {
+     "loc": {
+      "$geoWithin": {
+       "$box": [
+        [
+         102,
+         18
+        ],
+        [
+         120,
+         62
+        ]
+       ]
+      }
+     }
+    },
+    "inputStage": {
+     "stage": "IXSCAN",
+     "filter": {
+      "type": {
+       "$eq": "Shot"
+      }
+     },
+     "keyPattern": {
+      "loc": "2d",
+      "type": 1
+     },
+     "indexName": "loc_2d_type",
+     "isMultiKey": false,
+     "isUnique": false,
+     "isSparse": false,
+     "isPartial": false,
+     "indexVersion": 2,
+     "direction": "forward",
+     "indexBounds": {
+      "loc": [
+       "[BinData(128, A600000000000000), BinData(128, A6FFFFFFFFFFFFFF)]",
+       "[BinData(128, A700000000000000), BinData(128, A7FFFFFFFFFFFFFF)]",
+       "[BinData(128, AC00000000000000), BinData(128, ACFFFFFFFFFFFFFF)]",
+       "[BinData(128, AD00000000000000), BinData(128, ADFFFFFFFFFFFFFF)]",
+       "[BinData(128, AE00000000000000), BinData(128, AEFFFFFFFFFFFFFF)]",
+       "[BinData(128, AF00000000000000), BinData(128, AFFFFFFFFFFFFFFF)]",
+       "[BinData(128, B200000000000000), BinData(128, B2FFFFFFFFFFFFFF)]",
+       "[BinData(128, B380000000000000), BinData(128, B3BFFFFFFFFFFFFF)]",
+       "[BinData(128, B3C0000000000000), BinData(128, B3FFFFFFFFFFFFFF)]",
+       "[BinData(128, B600000000000000), BinData(128, B6FFFFFFFFFFFFFF)]",
+       "[BinData(128, B700000000000000), BinData(128, B7FFFFFFFFFFFFFF)]",
+       "[BinData(128, B800000000000000), BinData(128, BBFFFFFFFFFFFFFF)]",
+       "[BinData(128, BC00000000000000), BinData(128, BFFFFFFFFFFFFFFF)]",
+       "[BinData(128, E280000000000000), BinData(128, E2BFFFFFFFFFFFFF)]",
+       "[BinData(128, E800000000000000), BinData(128, E8FFFFFFFFFFFFFF)]",
+       "[BinData(128, EA00000000000000), BinData(128, EAFFFFFFFFFFFFFF)]"
+      ],
+      "type": [
+       "[MinKey, MaxKey]"
+      ]
+     }
+    }
+   },
+   "totalKeysExamined": 43633,
+   "totalDocsExamined": 4153,
+   "nReturned": 3600,
+   "executionTimeMillis": 31
+  }
+ }
+}

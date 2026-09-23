@@ -1,0 +1,76 @@
+{
+  "countries": {
+    "rows": 216
+  },
+  "competitions": {
+    "rows": 1679
+  },
+  "clubs": {
+    "rows": 45964,
+    "from_team_details": 2175,
+    "derived_from_other_files": 43789
+  },
+  "club_affiliations": {
+    "raw": 7695,
+    "dropped_self_links": 1777,
+    "rows": 5918
+  },
+  "agents": {
+    "rows": 4842
+  },
+  "players": {
+    "name_rebuilt_from_slug": 520,
+    "rows": 92671,
+    "height_zero_or_implausible_set_null": 18868,
+    "contract_before_join_set_null": 46,
+    "implausible_dob_set_null": 0,
+    "missing_dob": 1006
+  },
+  "player_citizenships": {
+    "rows": 112568,
+    "dual_nationals": 19954
+  },
+  "market_valuations": {
+    "raw_rows": 970870,
+    "rows": 901429,
+    "duplicates_or_invalid_dropped": 69441
+  },
+  "transfers": {
+    "raw": 1101440,
+    "dropped_unknown_player": 262140,
+    "dropped_bad_date": 397,
+    "dropped_same_club": 87,
+    "dropped_duplicates": 79,
+    "rows": 838737
+  },
+  "player_season_stats": {
+    "raw": 1878719,
+    "rows": 1878719,
+    "minutes_missing": 1170558
+  },
+  "injuries": {
+    "raw": 143195,
+    "rows": 143173,
+    "ongoing_or_unknown_end": 1523
+  },
+  "national_teams": {
+    "rows": 1057,
+    "senior_teams": 172
+  },
+  "national_team_careers": {
+    "raw": 92701,
+    "dropped_unknown_player": 17892,
+    "dropped_duplicates_or_unlabelled_team": 45,
+    "rows": 74764
+  },
+  "teammate_links": {
+    "raw": 1257342,
+    "rows": 852422,
+    "dropped_teammate_without_profile": 404920
+  },
+  "club_seasons": {
+    "raw": 58247,
+    "rows": 57876,
+    "duplicates_dropped": 371
+  }
+}

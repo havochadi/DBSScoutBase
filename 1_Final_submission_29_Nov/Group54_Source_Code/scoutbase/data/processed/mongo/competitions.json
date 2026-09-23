@@ -1,0 +1,52 @@
+[
+ {
+  "_id": "WC2022",
+  "competition_id": 43,
+  "season_id": 106,
+  "name": "FIFA World Cup",
+  "season": "2022",
+  "country": "International",
+  "gender": "male",
+  "matches": 64
+ },
+ {
+  "_id": "EURO2024",
+  "competition_id": 55,
+  "season_id": 282,
+  "name": "UEFA Euro",
+  "season": "2024",
+  "country": "Europe",
+  "gender": "male",
+  "matches": 51
+ },
+ {
+  "_id": "COPA2024",
+  "competition_id": 223,
+  "season_id": 282,
+  "name": "Copa America",
+  "season": "2024",
+  "country": "South America",
+  "gender": "male",
+  "matches": 32
+ },
+ {
+  "_id": "AFCON2023",
+  "competition_id": 1267,
+  "season_id": 107,
+  "name": "African Cup of Nations",
+  "season": "2023",
+  "country": "Africa",
+  "gender": "male",
+  "matches": 52
+ },
+ {
+  "_id": "BL2324",
+  "competition_id": 9,
+  "season_id": 281,
+  "name": "1. Bundesliga",
+  "season": "2023/2024",
+  "country": "Germany",
+  "gender": "male",
+  "matches": 34
+ }
+]

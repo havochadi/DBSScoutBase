@@ -1,0 +1,56 @@
+# Scoutbase - the two databases in containers (the Python app runs on your machine).
+#
+#   docker compose up -d          start PostgreSQL 17 + MongoDB 8.0 in the background
+#   docker compose ps             both services should become "healthy" within ~30 s
+#   docker compose down           stop (data is kept in the named volumes)
+#   docker compose down -v        stop AND delete all data
+#
+# Both engines get the same memory budget (1 GB of database cache each), which keeps
+# the SQL-vs-NoSQL benchmark fair. The credentials match .env.example.
+name: scoutbase
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: scoutbase-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    command: ["postgres",
+              "-c", "shared_buffers=1GB",
+              "-c", "effective_cache_size=3GB",
+              "-c", "work_mem=32MB",
+              "-c", "maintenance_work_mem=512MB",
+              "-c", "max_wal_size=4GB"]
+    ports:
+      - "5432:5432"
+    shm_size: 1gb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mongo:
+    image: mongo:8.0
+    container_name: scoutbase-mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: rootpw
+    command: ["--wiredTigerCacheSizeGB", "1"]
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongodata:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "root", "-p", "rootpw", "--authenticationDatabase", "admin",
+             "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  pgdata:
+  mongodata:
