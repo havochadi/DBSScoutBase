@@ -156,6 +156,8 @@ class Mongo:
             n = getattr(res, "deleted_count", None)
         if n is None:
             n = 1 if getattr(res, "inserted_id", None) is not None else None
+        if n is None and op.startswith("find_one_and"):
+            n = 0 if res is None else 1
         trace.record("mongodb", label or f"{coll}.{op}", {op: coll, "args": list(args)}, None,
                      (time.perf_counter() - t) * 1000, n)
         return res

@@ -2,11 +2,11 @@
 only orchestrates calls and translates rule violations into friendly messages."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from pymongo.errors import PyMongoError
 
+from app import activity, idempotency, sync
 from app.db import Principal, mongo, pg
 from app.responses import ok
 from app.security import current_user, optional_user
@@ -42,12 +42,6 @@ class AutoFill(BaseModel):
     max_age: int | None = Field(None, ge=16, le=40)
 
 
-def log_activity(user: Principal, action: str, **details) -> None:
-    mongo().write("activity_feed", "insert_one",
-                  {"ts": datetime.now(timezone.utc), "user": user.username, "action": action,
-                   "details": details}, label="activity feed (capped collection)")
-
-
 @router.get("/formations")
 def formations():
     with pg() as db:
@@ -72,14 +66,21 @@ def list_squads(user: Principal = Depends(optional_user)):
 
 
 @router.post("/squads", status_code=201)
-def create_squad(body: SquadIn, user: Principal = Depends(current_user)):
+def create_squad(body: SquadIn, user: Principal = Depends(current_user),
+                 key: str | None = Depends(idempotency.header)):
     with pg(user) as db:
+        replay = idempotency.claim(db, key, "POST /api/squads", body.model_dump())
+        if replay is not None:
+            return ok(replay)
         sid = db.val("""INSERT INTO squads (owner_id, name, formation_id, budget_eur, max_per_club, is_public, notes)
                         VALUES (app_user_id(), %s, %s, %s, %s, %s, %s) RETURNING squad_id""",
                      (body.name.strip(), body.formation_id, body.budget_eur, body.max_per_club, body.is_public,
                       body.notes), label="create squad (RLS WITH CHECK owner = current user)")
-    log_activity(user, "squad-created", squad_id=sid, name=body.name)
-    return ok({"squad_id": sid})
+        activity.queue(db, user, "squad-created", public=body.is_public, squad_id=sid, name=body.name)
+        out = {"squad_id": sid}
+        idempotency.store(db, key, out)
+    sync.kick()
+    return ok(out)
 
 
 def _squad_detail(db, squad_id: int) -> dict:
@@ -88,7 +89,7 @@ def _squad_detail(db, squad_id: int) -> dict:
         raise HTTPException(404, "Squad not found (or not visible to you)")
     slots = db.all("""
         SELECT fs.slot_code, fs.role_code, sr.label AS role_label, fs.x, fs.y, fs.is_starter, fs.sort_order,
-               sp.player_id, sp.is_captain, c.name, c.position, c.position_group, c.age, c.market_value_eur,
+               sp.player_id, sp.is_captain, sp.cost_eur, c.name, c.position, c.position_group, c.age, c.market_value_eur,
                c.rating, c.club_name, c.current_club_id, c.league_id, c.league_name, c.nationality, c.image_url,
                player_fit(fs.role_code, sp.player_id) AS fit,
                ip.days_missed_3y, ip.currently_injured, l.sb_player_id
@@ -122,22 +123,33 @@ def _squad_detail(db, squad_id: int) -> dict:
     team_chem = round(100 * sum((s["chemistry"] or 0) for s in starters) / 110) if starters else 0
     overview["team_chemistry"] = team_chem
     overview["injury_days_3y"] = sum(s["days_missed_3y"] or 0 for s in starters)
-    return {"squad": overview, "slots": slots, "links": links, "mix": mix}
+    violations = db.all("SELECT * FROM squad_violations(%s)", (squad_id,),
+                        label="rules the lineup breaks now (after transfers or position changes)")
+    return {"squad": overview, "slots": slots, "links": links, "mix": mix, "violations": violations}
+
+
+def _with_event_output(detail: dict) -> dict:
+    """Cross-database enrichment: event-data output of the starting XI (MongoDB). Best-effort -
+    the squad is complete without it, so a MongoDB outage must not fail a squad request."""
+    tm_ids = [s["player_id"] for s in detail["slots"] if s["is_starter"] and s["player_id"]]
+    try:
+        profiles = mongo().find("player_profiles", {"tm_id": {"$in": tm_ids}, "minutes": {"$gte": 180}},
+                                {"tm_id": 1, "per90": 1, "minutes": 1}, label="XI event profiles (cross-DB)")
+    except PyMongoError:
+        detail["event_output"] = None
+        return detail
+    keys = ["np_xg", "xa", "shots", "key_passes", "progressive_passes", "progressive_carries", "pressures",
+            "tackles_won", "interceptions"]
+    detail["event_output"] = {"covered": len(profiles), "of": len(tm_ids),
+                              "per90": {k: round(sum(p["per90"].get(k, 0) for p in profiles), 2) for k in keys}}
+    return detail
 
 
 @router.get("/squads/{squad_id}")
 def get_squad(squad_id: int, user: Principal = Depends(optional_user)):
     with pg(user) as db:
         detail = _squad_detail(db, squad_id)
-    # cross-database enrichment: event-data output of the starting XI (MongoDB)
-    tm_ids = [s["player_id"] for s in detail["slots"] if s["is_starter"] and s["player_id"]]
-    profiles = mongo().find("player_profiles", {"tm_id": {"$in": tm_ids}, "minutes": {"$gte": 180}},
-                            {"tm_id": 1, "per90": 1, "minutes": 1}, label="XI event profiles (cross-DB)")
-    keys = ["np_xg", "xa", "shots", "key_passes", "progressive_passes", "progressive_carries", "pressures",
-            "tackles_won", "interceptions"]
-    detail["event_output"] = {"covered": len(profiles), "of": len(tm_ids),
-                              "per90": {k: round(sum(p["per90"].get(k, 0) for p in profiles), 2) for k in keys}}
-    return ok(detail)
+    return ok(_with_event_output(detail))
 
 
 @router.patch("/squads/{squad_id}")
@@ -146,11 +158,11 @@ def update_squad(squad_id: int, body: SquadPatch, user: Principal = Depends(curr
     with pg(user) as db:
         # optimistic concurrency: only succeeds if nobody changed the squad since the client loaded it
         sets = ", ".join(f"{k} = %({k})s" for k in fields)            # keys are whitelisted model fields
-        n = db.exec(f"""UPDATE squads SET {sets + ', ' if sets else ''}version = version + 1
-                        WHERE squad_id = %(id)s AND version = %(version)s""",
-                    {**fields, "id": squad_id, "version": body.version},
-                    label="update with optimistic version check")
-        if n == 0:
+        row = db.one(f"""UPDATE squads SET {sets + ', ' if sets else ''}version = version + 1
+                         WHERE squad_id = %(id)s AND version = %(version)s RETURNING is_public""",
+                     {**fields, "id": squad_id, "version": body.version},
+                     label="update with optimistic version check")
+        if row is None:
             exists = db.val("SELECT 1 FROM squads WHERE squad_id = %s", (squad_id,), label="exists?")
             raise HTTPException(409 if exists else 404,
                                 "This squad was changed elsewhere - reload and try again" if exists
@@ -159,22 +171,23 @@ def update_squad(squad_id: int, body: SquadPatch, user: Principal = Depends(curr
         if body.formation_id:
             released = db.val("SELECT change_squad_formation(%s, %s::smallint)", (squad_id, body.formation_id),
                               label="change formation (DEFERRABLE constraints, checked at COMMIT)")
-    log_activity(user, "squad-updated", squad_id=squad_id, fields=list(fields) +
-                 (["formation"] if body.formation_id else []))
-    with pg(user) as db:
+        activity.queue(db, user, "squad-updated", public=row["is_public"], squad_id=squad_id,
+                       fields=list(fields) + (["formation"] if body.formation_id else []))
         detail = _squad_detail(db, squad_id)
+    sync.kick()
     detail["released"] = released
-    return ok(detail)
+    return ok(_with_event_output(detail))
 
 
 @router.delete("/squads/{squad_id}")
 def delete_squad(squad_id: int, user: Principal = Depends(current_user)):
     with pg(user) as db:
-        n = db.exec("DELETE FROM squads WHERE squad_id = %s", (squad_id,),
-                    label="delete squad (RLS: owner/admin only; players cascade)")
-    if not n:
-        raise HTTPException(404, "Squad not found or not yours")
-    log_activity(user, "squad-deleted", squad_id=squad_id)
+        row = db.one("DELETE FROM squads WHERE squad_id = %s RETURNING is_public", (squad_id,),
+                     label="delete squad (RLS: owner/admin only; players cascade)")
+        if row is None:
+            raise HTTPException(404, "Squad not found or not yours")
+        activity.queue(db, user, "squad-deleted", public=row["is_public"], squad_id=squad_id)
+    sync.kick()
     return ok({"deleted": squad_id})
 
 
@@ -190,10 +203,13 @@ def set_slot(squad_id: int, slot: str, body: SlotIn, user: Principal = Depends(c
                     label="upsert slot (BEFORE trigger enforces position, club limit, budget)")
         if n == 0:
             raise HTTPException(404, "Squad not found or not yours")
-        name = db.val("SELECT name FROM players WHERE player_id = %s", (body.player_id,), label="player name")
-    log_activity(user, "player-signed", squad_id=squad_id, slot=slot, player=name)
-    with pg(user) as db:
-        return ok(_squad_detail(db, squad_id))
+        row = db.one("""SELECT s.is_public, (SELECT name FROM players WHERE player_id = %s) AS player
+                        FROM squads s WHERE s.squad_id = %s""", (body.player_id, squad_id), label="player name")
+        activity.queue(db, user, "player-signed", public=row["is_public"], squad_id=squad_id, slot=slot,
+                       player=row["player"])
+        detail = _squad_detail(db, squad_id)
+    sync.kick()
+    return ok(_with_event_output(detail))
 
 
 @router.delete("/squads/{squad_id}/slots/{slot}")
@@ -201,7 +217,8 @@ def clear_slot(squad_id: int, slot: str, user: Principal = Depends(current_user)
     with pg(user) as db:
         db.exec("DELETE FROM squad_players WHERE squad_id = %s AND slot_code = %s", (squad_id, slot),
                 label="remove player from slot")
-        return ok(_squad_detail(db, squad_id))
+        detail = _squad_detail(db, squad_id)
+    return ok(_with_event_output(detail))
 
 
 @router.post("/squads/{squad_id}/captain/{slot}")
@@ -213,7 +230,8 @@ def set_captain(squad_id: int, slot: str, user: Principal = Depends(current_user
                     (squad_id, slot), label="set captain (partial unique index: one per squad)")
         if n == 0:
             raise HTTPException(404, "No player in that slot")
-        return ok(_squad_detail(db, squad_id))
+        detail = _squad_detail(db, squad_id)
+    return ok(_with_event_output(detail))
 
 
 @router.post("/squads/{squad_id}/autofill")
@@ -222,16 +240,19 @@ def autofill(squad_id: int, body: AutoFill, user: Principal = Depends(current_us
         n = db.val("SELECT auto_fill_squad(%s, %s, %s)", (squad_id, body.include_bench, body.max_age),
                    label="auto_fill_squad(): fair-share greedy in PL/pgSQL")
         detail = _squad_detail(db, squad_id)
-    log_activity(user, "squad-autofilled", squad_id=squad_id, added=n)
+        activity.queue(db, user, "squad-autofilled", public=detail["squad"]["is_public"], squad_id=squad_id,
+                       added=n)
+    sync.kick()
     detail["added"] = n
-    return ok(detail)
+    return ok(_with_event_output(detail))
 
 
 @router.post("/squads/{squad_id}/clear")
 def clear_squad(squad_id: int, user: Principal = Depends(current_user)):
     with pg(user) as db:
         db.exec("DELETE FROM squad_players WHERE squad_id = %s", (squad_id,), label="clear lineup")
-        return ok(_squad_detail(db, squad_id))
+        detail = _squad_detail(db, squad_id)
+    return ok(_with_event_output(detail))
 
 
 @router.get("/squads/{squad_id}/suggest")

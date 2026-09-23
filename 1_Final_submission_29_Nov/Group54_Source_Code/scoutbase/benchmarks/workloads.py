@@ -2,10 +2,15 @@
 in PostgreSQL and MongoDB, with the same randomly sampled parameters, so timings
 are directly comparable. Used by the CLI (benchmarks/run.py) and the live
 "Benchmark Lab" page (app/routers/bench.py).
+
+Every workload returns the full result (not just a row count) and has a canonical form
+for each engine; tests/test_consistency.py asserts the canonical results are EQUAL for
+sampled parameters, so a speed difference can never come from answering a different
+question. Where a result would otherwise depend on an arbitrary order (ties, LIMIT
+without ORDER BY) both engines use the same explicit tie-breaker.
 """
 from __future__ import annotations
 
-import io
 import random
 import re
 import statistics
@@ -13,39 +18,34 @@ import string
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable
 
 from bson.son import SON
 
+from etl.transform_statsbomb import TYPE_KEY
+from mongo import derived
+
 # ---------------------------------------------------------------- statements
-SQL_PROFILE = """
-SELECT json_build_object(
-  '_id', p.player_id, 'name', p.name, 'dob', p.date_of_birth, 'position', p.position,
-  'club', json_build_object('id', c.club_id, 'name', c.name, 'league', c.league_id),
-  'nationalities', (SELECT json_agg(co.name ORDER BY pc.is_primary DESC) FROM player_citizenships pc
-                    JOIN countries co USING (country_id) WHERE pc.player_id = p.player_id),
-  'market', json_build_object('current', p.market_value_eur, 'peak', p.peak_value_eur,
-      'history', (SELECT json_agg(json_build_object('d', v.valuation_date, 'v', v.value_eur)
-                                  ORDER BY v.valuation_date)
-                  FROM market_valuations v WHERE v.player_id = p.player_id)),
-  'transfers', (SELECT json_agg(json_build_object('date', t.transfer_date, 'kind', t.kind,
-                      'from', fc.name, 'to', tc.name, 'fee', t.fee_eur) ORDER BY t.transfer_date)
-                FROM transfers t JOIN clubs fc ON fc.club_id = t.from_club_id
-                JOIN clubs tc ON tc.club_id = t.to_club_id WHERE t.player_id = p.player_id),
-  'injuries', (SELECT json_agg(json_build_object('injury', i.injury, 'from', i.from_date, 'days', i.days_missed)
-                               ORDER BY i.from_date) FROM injuries i WHERE i.player_id = p.player_id))
-FROM players p LEFT JOIN clubs c ON c.club_id = p.current_club_id
-WHERE p.player_id = %s"""
+# the live relational assembly builds exactly the document stored in player_docs
+SQL_PROFILE = derived.PLAYER_DOC_ONE_SQL
 
 SQL_MATCH_EVENTS = """
 SELECT event_id, idx, period, minute, second, type, team_id, player_id, x, y, end_x, end_y, outcome, xg, details
 FROM bench.sb_events WHERE match_id = %s ORDER BY idx"""
 
+# the relational copy keeps these event fields in its JSONB column (etl/transform_statsbomb.py):
+# the MongoDB side projects the same fields, so both return the same information
+DETAIL_KEYS = sorted(set(TYPE_KEY.values()) | {"related", "counterpress", "off_camera", "out", "duration",
+                                                "progressive", "into_box", "key_pass", "is_goal", "penalty"})
+MATCH_EVENTS_PROJECTION = {k: 1 for k in ("idx", "period", "minute", "second", "type", "team.id", "player.id",
+                                          "loc", "end_loc", "outcome", "xg", *DETAIL_KEYS)}
+
 SQL_XG_LEADERS = """
 SELECT player_id, max(player) AS player, count(*) AS shots, sum(xg) AS xg,
        count(*) FILTER (WHERE outcome = 'Goal') AS goals
 FROM bench.sb_events WHERE type = 'Shot'
-GROUP BY player_id ORDER BY xg DESC LIMIT 20"""
+GROUP BY player_id ORDER BY xg DESC, player_id LIMIT 20"""
 
 SQL_PASS_NETWORK = """
 SELECT player_id, (details -> 'pass' -> 'recipient' ->> 'id')::int AS recipient, count(*) AS n
@@ -67,9 +67,10 @@ WHERE type = 'Pass' AND x BETWEEN %s AND %s AND y BETWEEN %s AND %s"""
 
 SQL_GRAPH = "SELECT count(*) FROM teammate_network(%s, 2) WHERE depth > 0"
 
+# ORDER BY: "the first 50 matches by id" - without it each engine may return a different 50
 SQL_NAME_SEARCH = """
 SELECT player_id, name FROM players
-WHERE market_value_eur > 0 AND search_text LIKE '%%' || %s || '%%' LIMIT 50"""
+WHERE market_value_eur > 0 AND search_text LIKE '%%' || %s || '%%' ORDER BY player_id LIMIT 50"""
 
 SQL_POINT_UPDATE = "UPDATE bench.write_test SET outcome = %s WHERE event_id = %s"
 
@@ -116,8 +117,11 @@ class Workload:
     sql: str
     mql: str
     params: Callable[[random.Random, Context], Any]
-    pg: Callable[[Any, Any], int]
-    mongo: Callable[[Any, Any], int]
+    pg: Callable[[Any, Any], Any]                 # returns the full result
+    mongo: Callable[[Any, Any], Any]
+    canon_pg: Callable[[Any], Any]                # result -> canonical, engine-independent form
+    canon_mongo: Callable[[Any], Any]
+    size: Callable[[Any], int] = len              # rows/documents in a result
     iterations: int = 60
 
 
@@ -128,8 +132,59 @@ def _box(rnd: random.Random):
             round(y1, 1), round(min(80, y1 + rnd.uniform(10, 30)), 1))
 
 
-def _rows(cur) -> int:
-    return len(cur.fetchall())
+def _iso(value):
+    """Dates as ISO text, recursively - PostgreSQL's JSON carries them as strings, BSON as dates."""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, dict):
+        return {k: _iso(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_iso(v) for v in value]
+    return value
+
+
+def _canon_profile_pg(row):
+    return _iso(derived.player_doc(row[0])) if row else None
+
+
+def _canon_profile_mongo(doc):
+    return _iso(doc) if doc else None
+
+
+def _canon_event_pg(r):
+    return (str(r[0]), *r[1:14], r[14] or {})
+
+
+def _canon_event_mongo(d):
+    loc, end = d.get("loc") or [None, None], d.get("end_loc") or [None, None]
+    return (d["_id"], d["idx"], d["period"], d["minute"], d["second"], d["type"], d["team"]["id"],
+            (d.get("player") or {}).get("id"), loc[0], loc[1], end[0], end[1], d.get("outcome"), d.get("xg"),
+            {k: d[k] for k in DETAIL_KEYS if k in d})
+
+
+def _canon_shots(rows):
+    return sorted((str(r[0]), r[1], r[2], r[3], r[4]) for r in rows)
+
+
+def _canon_shot_docs(docs):
+    return sorted((d["_id"], d["loc"][0], d["loc"][1], d["xg"], d["outcome"]) for d in docs)
+
+
+def _graph_reach(db, p) -> int:
+    res = next(iter(db.teammate_graph.aggregate([
+        {"$match": {"_id": p}},
+        {"$graphLookup": {"from": "teammate_graph", "startWith": "$mates", "connectFromField": "mates",
+                          "connectToField": "_id", "as": "reach", "maxDepth": 1}},
+        {"$project": {"reach._id": 1}}])), {"reach": []})
+    return sum(1 for r in res["reach"] if r["_id"] != p)                # start node excluded
+
+
+def _same(x):
+    return x
+
+
+def _one(x) -> int:
+    return 1 if x else 0
 
 
 WORKLOADS: list[Workload] = [
@@ -137,33 +192,37 @@ WORKLOADS: list[Workload] = [
         "profile_read", "Player profile page", "read",
         "Load one player with club, nationalities, full value history, transfers and injuries.",
         SQL_PROFILE,
-        "db.player_docs.findOne({_id: <id>})  // history, transfers, injuries embedded",
+        "db.player_docs.findOne({_id: <id>}, {synced_at: 0})  // history, transfers, injuries embedded",
         lambda r, c: r.choice(c.player_ids),
-        lambda conn, p: _rows(conn.execute(SQL_PROFILE, (p,))),
-        lambda db, p: 1 if db.player_docs.find_one({"_id": p}) else 0,
-        iterations=200),
+        lambda conn, p: conn.execute(SQL_PROFILE, (p,)).fetchone(),
+        lambda db, p: db.player_docs.find_one({"_id": p}, {"synced_at": 0}),    # sync bookkeeping is not data
+        _canon_profile_pg, _canon_profile_mongo, size=_one, iterations=200),
     Workload(
         "match_events", "Full match event stream", "read",
         "Fetch all ~3,500 events of one match in order.",
         SQL_MATCH_EVENTS,
-        "db.events.find({match_id: <id>}).sort({idx: 1})",
+        "db.events.find({match_id: <id>}, <the same fields>).sort({idx: 1})",
         lambda r, c: r.choice(c.match_ids),
-        lambda conn, p: _rows(conn.execute(SQL_MATCH_EVENTS, (p,))),
-        lambda db, p: len(list(db.events.find({"match_id": p}).sort("idx", 1))),
+        lambda conn, p: conn.execute(SQL_MATCH_EVENTS, (p,)).fetchall(),
+        lambda db, p: list(db.events.find({"match_id": p}, MATCH_EVENTS_PROJECTION).sort("idx", 1)),
+        lambda rows: [_canon_event_pg(r) for r in rows], lambda docs: [_canon_event_mongo(d) for d in docs],
         iterations=30),
     Workload(
         "xg_leaders", "xG leaderboard (aggregation)", "aggregate",
         "Group all 823k events: top 20 players by total expected goals.",
         SQL_XG_LEADERS,
         "db.events.aggregate([{$match:{type:'Shot'}}, {$group:{_id:'$player.id', xg:{$sum:'$xg'}, ...}}, "
-        "{$sort:{xg:-1}}, {$limit:20}])",
+        "{$sort:{xg:-1, _id:1}}, {$limit:20}])",
         lambda r, c: None,
-        lambda conn, p: _rows(conn.execute(SQL_XG_LEADERS)),
-        lambda db, p: len(list(db.events.aggregate([
+        lambda conn, p: conn.execute(SQL_XG_LEADERS).fetchall(),
+        lambda db, p: list(db.events.aggregate([
             {"$match": {"type": "Shot"}},
             {"$group": {"_id": "$player.id", "player": {"$max": "$player.name"}, "shots": {"$sum": 1},
                         "xg": {"$sum": "$xg"}, "goals": {"$sum": {"$cond": ["$is_goal", 1, 0]}}}},
-            {"$sort": SON([("xg", -1)])}, {"$limit": 20}]))),
+            {"$sort": SON([("xg", -1), ("_id", 1)])}, {"$limit": 20}])),
+        # the same doubles summed in a different order differ in the last bits
+        lambda rows: [(r[0], r[1], r[2], round(r[3], 9), r[4]) for r in rows],
+        lambda docs: [(d["_id"], d["player"], d["shots"], round(d["xg"], 9), d["goals"]) for d in docs],
         iterations=15),
     Workload(
         "pass_network", "Pass network (group by pairs)", "aggregate",
@@ -172,11 +231,13 @@ WORKLOADS: list[Workload] = [
         "db.events.aggregate([{$match:{match_id, 'team.id', type:'Pass', outcome:'Complete'}}, "
         "{$group:{_id:{a:'$player.id', b:'$pass.recipient.id'}, n:{$sum:1}}}, {$match:{n:{$gte:3}}}])",
         lambda r, c: r.choice(c.match_teams),
-        lambda conn, p: _rows(conn.execute(SQL_PASS_NETWORK, p)),
-        lambda db, p: len(list(db.events.aggregate([
+        lambda conn, p: conn.execute(SQL_PASS_NETWORK, p).fetchall(),
+        lambda db, p: list(db.events.aggregate([
             {"$match": {"match_id": p[0], "team.id": p[1], "type": "Pass", "outcome": "Complete"}},
             {"$group": {"_id": {"a": "$player.id", "b": "$pass.recipient.id"}, "n": {"$sum": 1}}},
-            {"$match": {"n": {"$gte": 3}}}, {"$sort": {"n": -1}}]))),
+            {"$match": {"n": {"$gte": 3}}}, {"$sort": {"n": -1}}])),
+        lambda rows: sorted(tuple(r) for r in rows),
+        lambda docs: sorted((d["_id"]["a"], d["_id"]["b"], d["n"]) for d in docs),
         iterations=60),
     Workload(
         "zone_shots", "Pitch-zone shots (B-tree range)", "spatial",
@@ -184,22 +245,22 @@ WORKLOADS: list[Workload] = [
         SQL_ZONE_SHOTS,
         "db.events.find({type:'Shot', 'loc.0':{$gte:x1,$lte:x2}, 'loc.1':{$gte:y1,$lte:y2}})  // index {type, loc.0, loc.1}",
         lambda r, c: _box(r),
-        lambda conn, p: _rows(conn.execute(SQL_ZONE_SHOTS, p)),
-        lambda db, p: len(list(db.events.find(
+        lambda conn, p: conn.execute(SQL_ZONE_SHOTS, p).fetchall(),
+        lambda db, p: list(db.events.find(
             {"type": "Shot", "loc.0": {"$gte": p[0], "$lte": p[1]}, "loc.1": {"$gte": p[2], "$lte": p[3]}},
-            {"loc": 1, "xg": 1, "outcome": 1}))),
-        iterations=60),
+            {"loc": 1, "xg": 1, "outcome": 1})),
+        _canon_shots, _canon_shot_docs, iterations=60),
     Workload(
         "zone_spatial", "Pitch-zone shots (spatial index)", "spatial",
         "The same rectangle query through each engine's spatial index: GiST over point(x, y) vs the 2d geohash index.",
         SQL_ZONE_SPATIAL,
         "db.events.find({loc:{$geoWithin:{$box:[[x1,y1],[x2,y2]]}}, type:'Shot'}).hint('loc_2d_type')",
         lambda r, c: _box(r),
-        lambda conn, p: _rows(conn.execute(SQL_ZONE_SPATIAL, (p[0], p[2], p[1], p[3]))),
-        lambda db, p: len(list(db.events.find(
+        lambda conn, p: conn.execute(SQL_ZONE_SPATIAL, (p[0], p[2], p[1], p[3])).fetchall(),
+        lambda db, p: list(db.events.find(
             {"loc": {"$geoWithin": {"$box": [[p[0], p[2]], [p[1], p[3]]]}}, "type": "Shot"},
-            {"loc": 1, "xg": 1, "outcome": 1}).hint("loc_2d_type"))),
-        iterations=60),
+            {"loc": 1, "xg": 1, "outcome": 1}).hint("loc_2d_type")),
+        _canon_shots, _canon_shot_docs, iterations=60),
     Workload(
         "zone_count", "Pitch-zone pass count", "spatial",
         "Count every pass that started inside a random rectangle (large result sets, count only).",
@@ -209,7 +270,7 @@ WORKLOADS: list[Workload] = [
         lambda conn, p: conn.execute(SQL_ZONE_COUNT, p).fetchone()[0],
         lambda db, p: db.events.count_documents(
             {"type": "Pass", "loc.0": {"$gte": p[0], "$lte": p[1]}, "loc.1": {"$gte": p[2], "$lte": p[3]}}),
-        iterations=30),
+        _same, _same, size=_same, iterations=30),
     Workload(
         "graph_2hop", "Teammate network (2 hops)", "graph",
         "How many players are within two 'shared dressing room' hops of a player?",
@@ -218,21 +279,17 @@ WORKLOADS: list[Workload] = [
         "connectFromField:'mates', connectToField:'_id', maxDepth:1, as:'reach'}}])",
         lambda r, c: r.choice(c.graph_ids),
         lambda conn, p: conn.execute(SQL_GRAPH, (p,)).fetchone()[0],
-        lambda db, p: sum(1 for r in next(iter(db.teammate_graph.aggregate([
-            {"$match": {"_id": p}},
-            {"$graphLookup": {"from": "teammate_graph", "startWith": "$mates", "connectFromField": "mates",
-                              "connectToField": "_id", "as": "reach", "maxDepth": 1}},
-            {"$project": {"reach._id": 1}}])), {"reach": []})["reach"] if r["_id"] != p),   # start node excluded
-        iterations=40),
+        _graph_reach, _same, _same, size=_same, iterations=40),
     Workload(
         "name_search", "Substring name search", "search",
-        "Find players whose name contains a 4-letter fragment (e.g. 'bapp').",
+        "Find the first 50 players (by id) whose name contains a 4-letter fragment (e.g. 'bapp').",
         SQL_NAME_SEARCH,
-        "db.player_docs.find({search: {$regex: '<frag>'}}, {name: 1}).limit(50)  // same accent-free text; index on search",
+        "db.player_docs.find({search: {$regex: '<frag>'}}, {name: 1}).sort({_id: 1}).limit(50)  // same accent-free text",
         lambda r, c: r.choice(c.name_fragments),
-        lambda conn, p: _rows(conn.execute(SQL_NAME_SEARCH, (p,))),
-        lambda db, p: len(list(db.player_docs.find({"search": {"$regex": re.escape(p)}},
-                                                   {"name": 1}).limit(50))),
+        lambda conn, p: conn.execute(SQL_NAME_SEARCH, (p,)).fetchall(),
+        lambda db, p: list(db.player_docs.find({"search": {"$regex": re.escape(p)}},
+                                               {"name": 1}).sort("_id", 1).limit(50)),
+        lambda rows: [tuple(r) for r in rows], lambda docs: [(d["_id"], d["name"]) for d in docs],
         iterations=60),
 ]
 BY_KEY = {w.key: w for w in WORKLOADS}
@@ -248,19 +305,27 @@ def summarise(samples: list[float]) -> dict:
 
 def run_read(w: Workload, pg_conn, mdb, ctx: Context, iterations: int | None = None, seed: int = 7,
              warmup: int = 3) -> dict:
+    """Latency of one workload on both engines. The engines are interleaved per parameter in a
+    seeded random order, so neither always runs first (warmer caches, background activity and
+    drift over the run affect both alike)."""
     n = iterations or w.iterations
     rnd = random.Random(seed)
     params = [w.params(rnd, ctx) for _ in range(n + warmup)]
-    out = {}
-    for engine, fn, target in (("postgres", w.pg, pg_conn), ("mongodb", w.mongo, mdb)):
-        for p in params[:warmup]:
+    engines = {"postgres": (w.pg, pg_conn), "mongodb": (w.mongo, mdb)}
+    for p in params[:warmup]:
+        for fn, target in engines.values():
             fn(target, p)
-        samples, rows = [], 0
-        for p in params[warmup:]:
+    samples = {e: [] for e in engines}
+    rows = dict.fromkeys(engines, 0)
+    order = random.Random(seed + 1)
+    for p in params[warmup:]:
+        for engine in order.sample(list(engines), 2):
+            fn, target = engines[engine]
             t = time.perf_counter()
-            rows += fn(target, p) or 0
-            samples.append((time.perf_counter() - t) * 1000)
-        out[engine] = {**summarise(samples), "avg_rows": round(rows / n, 1)}
+            res = fn(target, p)
+            samples[engine].append((time.perf_counter() - t) * 1000)
+            rows[engine] += w.size(res) or 0
+    out = {e: {**summarise(samples[e]), "avg_rows": round(rows[e] / n, 1)} for e in engines}
     faster = "postgres" if out["postgres"]["median_ms"] < out["mongodb"]["median_ms"] else "mongodb"
     slow = max(out["postgres"]["median_ms"], out["mongodb"]["median_ms"])
     fast = max(min(out["postgres"]["median_ms"], out["mongodb"]["median_ms"]), 1e-6)
@@ -294,13 +359,14 @@ def _throughput_worker(engine: str, key: str, i: int, seconds: float, ctx: Conte
 
 
 def run_throughput(w: Workload, pg_dsn: str, mongo_uri: str, mongo_db: str, ctx: Context,
-                   clients: int = 8, seconds: float = 4.0) -> dict:
+                   clients: int = 8, seconds: float = 4.0, order: tuple[str, str] = ("postgres", "mongodb")) -> dict:
     """Closed-loop throughput: `clients` independent processes issue requests back-to-back for
-    `seconds`. Processes (not threads) so the Python client's GIL cannot cap either engine."""
+    `seconds`. Processes (not threads) so the Python client's GIL cannot cap either engine.
+    A barrier starts the clock only once every process is connected ("spawn" on Windows)."""
     import multiprocessing as mp
-    mpc = mp.get_context("fork")
+    mpc = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else "spawn")
     result = {}
-    for engine in ("postgres", "mongodb"):
+    for engine in order:
         barrier, queue = mpc.Barrier(clients), mpc.Queue()
         procs = [mpc.Process(target=_throughput_worker, args=(engine, w.key, i, seconds, ctx, pg_dsn,
                                                                mongo_uri, mongo_db, barrier, queue))

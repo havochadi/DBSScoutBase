@@ -94,6 +94,38 @@ def temp_squad(client, manager):
     client.delete(f"/api/squads/{squad_id}", headers=manager)
 
 
+@pytest.fixture
+def make_player(client, admin):
+    """Create throw-away players through the admin API (deleted again afterwards), so tests
+    can transfer, revalue and re-position players without touching the real data."""
+    created = []
+
+    def make(position="Centre-Forward", value=5_000_000, club=BARCELONA):
+        pid = data(client.post("/api/admin/players", headers=admin, json={
+            "name": f"Pytest {uuid.uuid4().hex[:6]}", "date_of_birth": "2000-01-01", "position": position,
+            "nationality_id": 1, "market_value_eur": value, "current_club_id": club}))["player_id"]
+        created.append(pid)
+        return pid
+
+    yield make
+    for pid in created:
+        client.delete(f"/api/admin/players/{pid}", headers=admin)
+
+
+@pytest.fixture
+def synced():
+    """Deliver everything queued in the PostgreSQL outbox to MongoDB, then return."""
+    from app import sync
+    conn, client = sync.connect_pg(), sync.connect_mongo()
+
+    def run():
+        sync.drain_until_empty(conn, client[settings().mongo_db], timeout=30)
+
+    yield run
+    conn.close()
+    client.close()
+
+
 def data(r):
     """Unwrap the {data, trace} envelope, failing with the server's message on error."""
     assert r.status_code < 400, f"{r.status_code}: {r.text[:300]}"

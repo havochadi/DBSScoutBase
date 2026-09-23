@@ -34,6 +34,12 @@ class Settings:
     mongo_db: str = _env("MONGO_DB", "scoutbase")
     mongo_app_user: str = _env("MONGO_APP_USER", "scoutbase_app")
     mongo_app_password: str = _env("MONGO_APP_PASSWORD", "scoutbase_app_pw")
+    # the PostgreSQL -> MongoDB sync worker's own account (falls back to MONGO_URI without auth)
+    mongo_sync_uri: str = _env("MONGO_SYNC_URI", _env("MONGO_URI", "mongodb://localhost:27017"))
+    mongo_sync_user: str = _env("MONGO_SYNC_USER", "scoutbase_sync")
+    mongo_sync_password: str = _env("MONGO_SYNC_PASSWORD", "scoutbase_sync_pw")
+    # run the sync worker inside the web process (set 0 to run `python -m etl.sync --watch` instead)
+    sync_worker: bool = _env("SYNC_WORKER", "1") not in ("0", "false", "no")
     # Web app ----------------------------------------------------------------
     jwt_secret: str = _env("JWT_SECRET", "dev-only-secret-change-me-before-deploying-scoutbase")
     jwt_hours: int = int(_env("JWT_HOURS", "12"))

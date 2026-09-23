@@ -145,28 +145,47 @@ HAVING count(*) >= 3;
 CREATE UNIQUE INDEX ux_mv_momentum ON mv_value_momentum (player_id);
 CREATE INDEX ix_mv_momentum_slope ON mv_value_momentum (eur_per_month DESC);
 
+-- (v_squad_overview is defined in 06_functions_triggers.sql: it calls squad_violations())
+
 -- --------------------------------------------------------------------------
--- Squad overview (RLS on squads applies because of security_invoker)
+-- Club reconciliation: players whose profile club (players.current_club_id, a
+-- snapshot as of data_as_of()) differs from the club of their latest recorded move
+-- on or before that date, with the reason. Most differences are not errors - the
+-- profile records statuses (retired, without club) that nobody "transfers" to.
+-- load_postgres.reconcile_spells() acts on the categories:
+--   retired / without club or unknown / unresolved conflict -> open spell flagged end_uncertain
+--   unrecorded move (dated by profile)   -> spell inferred from the profile (source 'profile')
+--   move dated after the snapshot, reserve or youth side -> consistent, left alone
 -- --------------------------------------------------------------------------
-CREATE OR REPLACE VIEW v_squad_overview WITH (security_invoker = true) AS
-SELECT s.squad_id, s.owner_id, u.username::text AS owner, u.display_name AS owner_name,
-       s.name, s.formation_id, f.code AS formation, s.budget_eur, s.max_per_club,
-       s.is_public, s.notes, s.version, s.created_at, s.updated_at,
-       count(sp.player_id)::int                                        AS players,
-       (count(sp.player_id) FILTER (WHERE fs.is_starter))::int         AS starters,
-       coalesce(sum(p.market_value_eur), 0)::bigint                    AS squad_value_eur,
-       (s.budget_eur - coalesce(sum(p.market_value_eur), 0))::bigint   AS remaining_eur,
-       round(avg(age_at(p.date_of_birth)) FILTER (WHERE fs.is_starter), 1) AS avg_age_xi,
-       round(avg(r.rating) FILTER (WHERE fs.is_starter), 1)            AS avg_rating_xi,
-       count(DISTINCT p.current_club_id)::int                          AS distinct_clubs
-FROM squads s
-JOIN app_users  u ON u.user_id = s.owner_id
-JOIN formations f ON f.formation_id = s.formation_id
-LEFT JOIN squad_players   sp ON sp.squad_id = s.squad_id
-LEFT JOIN formation_slots fs ON fs.formation_id = sp.formation_id AND fs.slot_code = sp.slot_code
-LEFT JOIN players         p  ON p.player_id = sp.player_id
-LEFT JOIN mv_player_ratings r ON r.player_id = sp.player_id
-GROUP BY s.squad_id, u.username, u.display_name, f.code;
+CREATE OR REPLACE VIEW v_club_reconciliation WITH (security_invoker = true) AS
+WITH last_move AS (
+    SELECT DISTINCT ON (t.player_id) t.player_id, t.transfer_date, t.to_club_id
+    FROM transfers t
+    WHERE t.transfer_date <= data_as_of()
+    ORDER BY t.player_id, t.transfer_date DESC, t.transfer_id DESC
+)
+SELECT p.player_id, p.name, p.current_club_id AS profile_club_id, pc.name AS profile_club,
+       l.to_club_id AS last_move_club_id, lc.name AS last_move_club, l.transfer_date AS last_move_date,
+       p.joined_on,
+       CASE
+           WHEN pc.is_pseudo AND pc.name ILIKE 'retired%' THEN 'retired'
+           WHEN p.current_club_id IS NULL OR pc.is_pseudo THEN 'without club or unknown'
+           WHEN EXISTS (SELECT 1 FROM transfers f
+                        WHERE f.player_id = p.player_id AND f.transfer_date > data_as_of())
+                THEN 'move dated after the snapshot'
+           WHEN EXISTS (SELECT 1 FROM club_affiliations a
+                        WHERE (a.parent_club_id, a.child_club_id) IN ((p.current_club_id, l.to_club_id),
+                                                                      (l.to_club_id, p.current_club_id)))
+                THEN 'reserve or youth side'
+           WHEN p.joined_on > l.transfer_date AND p.joined_on <= data_as_of()
+                THEN 'unrecorded move (dated by profile)'
+           ELSE 'unresolved conflict'
+       END AS category
+FROM last_move l
+JOIN players p ON p.player_id = l.player_id
+LEFT JOIN clubs pc ON pc.club_id = p.current_club_id
+LEFT JOIN clubs lc ON lc.club_id = l.to_club_id
+WHERE p.current_club_id IS DISTINCT FROM l.to_club_id;
 
 -- --------------------------------------------------------------------------
 -- Injury profile: availability risk used by the squad builder

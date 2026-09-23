@@ -47,9 +47,12 @@ You can run the two databases either in **Docker** (Option A, easiest) or as **n
 
    This starts PostgreSQL 17 on port 5432 (user `postgres`, password `postgres`) and MongoDB 8.0 on
    port 27017 with authentication (user `root`, password `rootpw`). Data is kept in Docker volumes.
-   Both databases are given the same 1 GB cache, which keeps the benchmark fair.
+   Both databases are configured with the same 1 GB cache (PostgreSQL `shared_buffers`, MongoDB
+   WiredTiger cache) for the benchmark; section 9 explains why that is not the same as equal memory.
 
-The default `.env.example` already matches these settings.
+The default `.env.example` already matches these settings. If another MongoDB already uses port 27017,
+add `MONGO_PORT=27018` to `.env` (Docker Compose reads it) and use port 27018 in the three `MONGO_*_URI`
+settings.
 
 ## 3.2 Option B — native installations
 
@@ -100,15 +103,24 @@ cp .env.example .env               # Windows: copy .env.example .env
 | `PG_APP_USER` / `PG_APP_PASSWORD` | `scoutbase_app` / `scoutbase_app_pw` | least-privilege login used by the web app (created by the setup) |
 | `PG_ANALYST_PASSWORD` | `scoutbase_analyst_pw` | read-only login `scoutbase_analyst` for tools such as DBeaver |
 | `MONGO_ADMIN_URI` | `mongodb://root:rootpw@localhost:27017/?authSource=admin` | admin connection, used by the setup and the benchmark |
-| `MONGO_URI` | `mongodb://scoutbase_app:scoutbase_app_pw@localhost:27017/scoutbase?authSource=scoutbase` | least-privilege user used by the web app (created by the setup) |
+| `MONGO_URI` | `mongodb://scoutbase_app:scoutbase_app_pw@localhost:27017/scoutbase?authSource=scoutbase` | the web app's user (role `scoutbase_web`, created by the setup): reads everything, writes only scouting reports, the activity feed and benchmark runs |
+| `MONGO_SYNC_URI` | `mongodb://scoutbase_sync:scoutbase_sync_pw@localhost:27017/scoutbase?authSource=scoutbase` | the synchronisation worker's user (role `scoutbase_sync`): the only account that may change the collections derived from PostgreSQL (section 5.1) |
 | `MONGO_DB` | `scoutbase` | database name |
+| `SYNC_WORKER` | `1` | run the synchronisation worker inside the web app; `0` if you run `python -m etl.sync --watch` separately |
+| `MONGO_PORT` | `27017` | host port Docker Compose publishes MongoDB on |
 | `JWT_SECRET` | *(change it)* | secret that signs login tokens; use 32+ random characters |
 | `JWT_HOURS` | `12` | how long a login lasts |
 | `DEMO_PASSWORD` | `Scoutbase2003!` | password of the demo accounts |
 
 *Native PostgreSQL with a different password:* change the password inside `PG_ADMIN_DSN`.
-*MongoDB without authentication:* `MONGO_ADMIN_URI=mongodb://localhost:27017` and
-`MONGO_URI=mongodb://localhost:27017`.
+*MongoDB without authentication:* set `MONGO_ADMIN_URI`, `MONGO_URI` and `MONGO_SYNC_URI` to
+`mongodb://localhost:27017`.
+
+**Who can do what.** Row-level security in PostgreSQL enforces per-user rules (own squads, watchlists,
+admin-only writes) using the identity the web app puts in each transaction after checking the login
+token. PostgreSQL cannot check that identity itself: whoever has the `scoutbase_app` password can act
+as any user, so the policies protect against mistakes in the application's queries, not against a
+leaked application password - keep `.env` private.
 
 # 5. Building the databases
 
@@ -122,9 +134,9 @@ This takes about 3–5 minutes and prints each step:
 
 | Step | What happens |
 |---|---|
-| 4/8 Load PostgreSQL | creates the `scoutbase` database, the roles and 29 tables (one of them split into 6 partitions), loads ≈6 million rows with `COPY`, then adds foreign keys, indexes, views, materialised views, functions, triggers and row-level security |
+| 4/8 Load PostgreSQL | creates the `scoutbase` database, the roles and 31 tables (one of them split into 6 partitions), loads ≈6 million rows with `COPY`, reconciles club histories with the player profiles (section 10), then adds foreign keys, indexes, views, materialised views, functions, triggers and row-level security |
 | 5/8 Link players | matches StatsBomb players to Transfermarkt profiles (fuzzy name + nationality + club + age) |
-| 6/8 Load MongoDB | creates validated collections, loads 823,553 events and 233 matches, builds indexes, runs the aggregation pipelines that derive per-match stats, style profiles and player documents, creates the app user |
+| 6/8 Load MongoDB | creates validated collections, loads 823,553 events and 233 matches, builds indexes, runs the aggregation pipelines that derive per-match stats, style profiles and player documents, creates the web and sync users |
 | 7/8 Benchmark copy | loads the same events into PostgreSQL (`bench` schema) for the SQL-vs-NoSQL comparison |
 | 8/8 Demo data | three example squads and a watchlist |
 
@@ -132,7 +144,33 @@ Steps 1–3 (download, clean, transform) are skipped because the cleaned data is
 `data/processed/`. To rebuild everything from the original sources (≈1.2 GB download, internet needed):
 `python -m etl.setup_all --fresh`.
 
-The setup can be re-run at any time; it drops and rebuilds both databases.
+The setup can be re-run at any time; it drops and rebuilds both databases - **including every squad and
+scouting report users created**. To bring MongoDB's copies up to date without losing anything, use
+`python -m etl.sync --full` instead (section 5.1).
+
+## 5.1 Keeping MongoDB in step with PostgreSQL
+
+MongoDB holds copies derived from PostgreSQL - `player_docs` (one document per player, used by the
+benchmark) and `teammate_graph` (used by *Six degrees*) - and links from the event data to PostgreSQL
+players (`tm_id`). When an admin creates, edits, transfers, revalues or deletes a player, triggers write
+the change to an **outbox table** (`sync_outbox`) in the same transaction, and a worker inside the web
+app applies it to MongoDB within about a second:
+
+- the player's documents are rebuilt from PostgreSQL (or removed when the player no longer qualifies);
+- a deleted player's links are cleared everywhere, so pages fall back to the StatsBomb player page;
+  **scouting reports about the player are kept** and marked "player removed";
+- activity-feed entries of PostgreSQL actions travel the same way, so a MongoDB outage cannot make a
+  saved change look failed: the entries are delivered when MongoDB is back.
+
+Every step can be repeated safely, so an interrupted delivery is simply retried. The backlog is shown on
+`/api/meta` (`sync`: pending, failed, last delivery, last full refresh).
+
+```bash
+python -m etl.sync --status     # backlog
+python -m etl.sync              # deliver everything pending now
+python -m etl.sync --full       # rebuild all derived data in place (about 15 s); reports are kept
+python -m etl.sync --watch      # run the worker on its own (with SYNC_WORKER=0 in .env)
+```
 
 # 6. Running the app
 
@@ -161,7 +199,8 @@ The **Theme** button switches between dark and light mode.
 
 **Dashboard.** Headline numbers from both databases, a dream XI, the biggest deals of the season, the
 fastest risers by market value, the expected-goals (xG) leaders and a live activity feed (a capped
-MongoDB collection).
+MongoDB collection). The feed shows public activity to everyone; activity on private squads and
+reports, and logins, is shown only to the user concerned (and to admins).
 
 **Players.** Search with typos ("mbape", "bellingam"), filter by position, league, nationality, age,
 value and foot, sort by rating, value or age. Tick players to compare them side by side.
@@ -184,9 +223,16 @@ overpays, best investments, super-agents and contracts expiring within 12 months
 **Squad builder.** Create a squad (name, formation, budget, maximum players per club, public or
 private). Click a slot on the pitch to get suggestions that fit the position, or search for any player.
 The database rejects signings that break a rule — wrong position, over budget, too many players from one
-club — and the message explains why. Lines between players show chemistry (same club, league or
+club — and the message explains why. The budget counts what each player cost **at signing**; later
+changes to the player's market value do not affect it (the summary shows the squad's value today
+separately). A transfer or a position change after signing can still make a player break the club limit
+or no longer fit the slot: such changes are allowed, but the squad is then flagged with a warning that
+lists the problem (fix it by releasing or replacing the player, or by raising the per-club limit).
+Lines between players show chemistry (same club, league or
 nationality). *Auto-fill XI* builds the best eleven that fits the budget; *Auto-fill U21* does the same
-for young players. Changing the formation keeps your players and re-seats them.
+for young players. Changing the formation keeps your players and re-seats them. Every lineup change
+raises the squad's version, so saving settings from an out-of-date page is refused with a request to
+reload.
 
 **Watchlist.** Players you follow, with priority, notes, current value, value trend per month since
 you added them, contract and rating.
@@ -205,7 +251,9 @@ and more — totals or per 90 minutes, filtered by position group and competitio
 where each pair played together. *Engine duel* runs the same network question in both databases.
 
 **Scouting reports.** Search reports (full-text), filter by verdict or tag, and create, edit or delete
-your own. Each edit keeps the previous values in a revision history.
+your own. Each edit keeps the previous values in a revision history (the last 20). An edit and its
+revision entry are one atomic update, so two people editing at once never lose a value from the history;
+if the report changed since you opened it, saving is refused and you are asked to reload.
 
 **Benchmark lab.** Run any benchmark workload live (sign-in required) and read the full results of the
 last `python -m benchmarks.run`: latency, throughput, bulk load, single-row updates, index ablation,
@@ -215,7 +263,8 @@ storage and query plans.
 try to delete a club to see the foreign key refuse it), *Record transfer* (one atomic database function
 updates the player, club history, value and transfer list; plus adding a market valuation, which shows
 the partition that stored it), *Audit log*, *Activity feed*, *Database stats*, *Query plans* and
-*Maintenance* (refresh the analytics views).
+*Maintenance* (refresh the analytics views). After a transfer or a player edit the message says how many
+users' squads it pushed into a rule violation (they are flagged, not changed).
 
 # 8. Running the tests
 
@@ -223,50 +272,77 @@ the partition that stored it), *Audit log*, *Activity feed*, *Database stats*, *
 python -m pytest -q
 ```
 
-143 tests cover every API endpoint, the squad rules, row-level security, validation and injection
-defences, database constraints and triggers, and that both engines return identical answers for the
-benchmark queries. The databases must be built (section 5). Tests clean up after themselves.
+198 tests cover every API endpoint, the squad rules (including players who change after signing and
+concurrent signings), optimistic concurrency, row-level security, validation and injection defences,
+the MongoDB validators and account privileges, report revisions under concurrent edits, the PostgreSQL →
+MongoDB synchronisation and behaviour during a MongoDB outage, idempotent creation, the privacy of the
+activity feed, and that both engines return identical results for every benchmark query. The databases
+must be built (section 5). Tests clean up after themselves (about 20 seconds).
 
 # 9. Running the benchmark
 
 ```bash
-python -m benchmarks.run --repeat 3     # about 7 minutes; or --quick for a 1-minute smoke test
+python -m benchmarks.run --repeat 3     # about 10 minutes; or --quick for a 1-minute smoke test
 ```
 
 Results go to `benchmarks/results/` (`latest.json` and five PNG charts) and appear on the Benchmark lab
-page. For fair numbers, close other heavy programs, run on mains power, and keep the equal cache sizes
-from `docker-compose.yml` (for native installs, set PostgreSQL `shared_buffers` to the size of the
-MongoDB WiredTiger cache).
+page. `latest.json` records the machine, the exact server versions and settings, the client drivers
+and, after the run, how much memory each engine actually used - results hold for that configuration
+only. Both engines are configured with the same cache size, but configured cache is not total memory:
+PostgreSQL also reads through the operating system's file cache, so compare the recorded usage too.
+The two engines run interleaved in random order, and every workload is checked to return identical
+results in both (section 8). For fair numbers, close other heavy programs, run on mains power, and keep
+the equal cache sizes from `docker-compose.yml` (for native installs, set PostgreSQL `shared_buffers` to
+the size of the MongoDB WiredTiger cache).
 
-# 10. Connecting with database tools (optional)
+# 10. Data quality
+
+```bash
+python -m etl.data_quality              # writes data/quality/ and prints a summary
+```
+
+- **Club history.** For 2,079 of the 91,207 players with a recorded move by the data snapshot, the
+  profile's current club differs from the club of the last recorded move. Most are not errors: 1,740 are
+  statuses the profile records but nobody transfers to (retired, without club), 106 moves are dated after
+  the snapshot and 51 are moves between a club and its reserve or youth side. The profile is trusted for
+  where a player is now and the transfers for dated history: one move is inferred from the profile's
+  joined date (marked `source = 'profile'`), and 1,921 open-ended spells whose end the data cannot date
+  are flagged `end_uncertain` rather than guessed. `club_reconciliation.csv` lists every case.
+- **Player links.** The linker's confidence is a heuristic score, not a measured accuracy. The report
+  checks the links with evidence the linker did not use (position, national-team shirt number) and writes
+  a sample for manual review to `link_review_sample.csv`.
+
+# 11. Connecting with database tools (optional)
 
 | Tool | Connection |
 |---|---|
 | psql / DBeaver / pgAdmin | host `localhost`, port `5432`, database `scoutbase`; read-only user `scoutbase_analyst` (password from `PG_ANALYST_PASSWORD`) or `postgres` |
 | mongosh / MongoDB Compass | `mongodb://root:rootpw@localhost:27017/?authSource=admin` (Docker) or `mongodb://localhost:27017` (no auth), database `scoutbase` |
 
-# 11. Troubleshooting
+# 12. Troubleshooting
 
 | Problem | Fix |
 |---|---|
 | `connection refused` on port 5432 or 27017 | the database is not running: `docker compose ps`, or start the PostgreSQL/MongoDB service |
 | `password authentication failed for user "postgres"` | put the correct password in `PG_ADMIN_DSN` in `.env` |
-| MongoDB `Authentication failed` | Docker: use the URIs from `.env.example`; native without auth: set both URIs to `mongodb://localhost:27017` |
+| MongoDB `Authentication failed` | Docker: use the URIs from `.env.example`; native without auth: set all three URIs to `mongodb://localhost:27017` |
 | `extension "pg_trgm" is not available` | install the PostgreSQL contrib package (`postgresql-contrib` on Linux) |
-| port 5432 or 27017 already in use | stop the other database, or change the left-hand port in `docker-compose.yml` and in `.env` |
+| port 27017 already in use | set `MONGO_PORT=27018` in `.env` and use that port in the three `MONGO_*_URI` settings |
+| port 5432 already in use | stop the other database, or change the left-hand port in `docker-compose.yml` and in `.env` |
 | port 8000 in use | `python -m app --port 8080` |
 | `ModuleNotFoundError` | activate the virtual environment, then `pip install -r requirements.txt` |
-| a page shows an error after changing data by hand | re-run `python -m etl.setup_all` to restore a clean state |
+| MongoDB pages disagree with PostgreSQL after changing data by hand (e.g. in psql) | `python -m etl.sync --full` rebuilds MongoDB's copies without losing reports; `python -m etl.setup_all` restores a completely clean state |
+| `/api/meta` shows `sync.failed` above 0 | `sync_outbox.last_error` says why (for example a wrong `MONGO_SYNC_URI`); fix it, then set `attempts = 0` on those rows |
 | player photos do not appear | the photos load from Transfermarkt's image server; without internet access initials are shown instead |
 
-# 12. Removing everything
+# 13. Removing everything
 
 ```bash
 docker compose down -v                  # removes the containers and their data
 # native installs: DROP DATABASE scoutbase; in psql and db.dropDatabase() on 'scoutbase' in mongosh
 ```
 
-# 13. Data sources and licences
+# 14. Data sources and licences
 
 - Transfermarkt data lake compiled by *salimt* (`github.com/salimt/football-datasets`); data from
   transfermarkt.com, used for non-commercial education.

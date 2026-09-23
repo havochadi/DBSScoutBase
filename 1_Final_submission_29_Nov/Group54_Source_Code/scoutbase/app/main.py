@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from psycopg import errors as pg_errors
 from pymongo import errors as mongo_errors
 
-from app import db, trace
+from app import db, sync, trace
 from app.config import ROOT
 from app.routers import (admin, auth, bench, clubs, insights, market, matches, meta, players, scouting,
                          squads, watchlist)
@@ -40,7 +40,9 @@ def _json(status: int, body: dict) -> JSONResponse:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init()
+    sync.start()
     yield
+    sync.stop()
     db.close()
 
 

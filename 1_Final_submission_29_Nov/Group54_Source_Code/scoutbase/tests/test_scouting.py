@@ -2,9 +2,14 @@
 per-author privacy and NoSQL-injection defences."""
 from __future__ import annotations
 
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from pymongo.errors import WriteError
 
+from app import db as dbmod
 from tests.conftest import YAMAL, data
 
 REPORT = {"player_id": YAMAL, "overall": 9, "potential": 10, "verdict": "Sign",
@@ -39,6 +44,65 @@ def test_revision_history_is_bounded(client, manager, report):
         data(client.patch(f"/api/reports/{report}", headers=manager, json={"overall": 1 + i % 10}))
     doc = data(client.get(f"/api/reports/{report}"))
     assert len(doc["revisions"]) == 20                                                 # $push + $slice: -20
+
+
+def test_interleaved_edit_keeps_the_revision_chain(client, manager, report, monkeypatch):
+    """A second writer commits between the first request's start and its write. Each revision
+    must archive the value that was really replaced: [9, 5], not [9, 9] with 5 lost."""
+    original, fired = dbmod.Mongo.write, []
+
+    def second_writer_first(self, coll, op, *args, **kw):
+        if coll == "scouting_reports" and op != "insert_one" and not fired:
+            fired.append(True)
+            data(client.patch(f"/api/reports/{report}", headers=manager, json={"overall": 5}))
+        return original(self, coll, op, *args, **kw)
+
+    monkeypatch.setattr(dbmod.Mongo, "write", second_writer_first)
+    data(client.patch(f"/api/reports/{report}", headers=manager, json={"overall": 7}))
+    monkeypatch.undo()
+    doc = data(client.get(f"/api/reports/{report}"))
+    assert fired and doc["overall"] == 7
+    assert [r["previous"]["overall"] for r in doc["revisions"]] == [9, 5]
+    assert [r["version"] for r in doc["revisions"]] == [1, 2] and doc["version"] == 3
+
+
+def test_concurrent_edits_archive_every_value_exactly_once(client, manager, report):
+    values = [1, 2, 3, 4, 5, 6, 7, 8]                    # all different from the initial 9
+    start = threading.Barrier(len(values))
+
+    def edit(v):
+        start.wait()
+        return data(client.patch(f"/api/reports/{report}", headers=manager, json={"overall": v}))
+
+    with ThreadPoolExecutor(len(values)) as pool:
+        list(pool.map(edit, values))
+    doc = data(client.get(f"/api/reports/{report}"))
+    archived = [r["previous"]["overall"] for r in doc["revisions"]]
+    # every value ever held is either archived once or is the current one - none lost, none twice
+    assert sorted(archived + [doc["overall"]]) == sorted([9] + values)
+    assert [r["version"] for r in doc["revisions"]] == list(range(1, len(values) + 1))
+
+
+def test_stale_expected_version_is_a_conflict(client, manager, report):
+    v = data(client.get(f"/api/reports/{report}"))["version"]
+    data(client.patch(f"/api/reports/{report}", headers=manager, json={"version": v, "overall": 8}))
+    stale = client.patch(f"/api/reports/{report}", headers=manager, json={"version": v, "overall": 3})
+    assert stale.status_code == 409
+    assert data(client.get(f"/api/reports/{report}"))["overall"] == 8
+
+
+def test_report_creation_is_idempotent(client, manager):
+    key = {"Idempotency-Key": f"pytest-{uuid.uuid4()}"}
+    first = client.post("/api/reports", headers={**manager, **key}, json=REPORT)
+    retry = client.post("/api/reports", headers={**manager, **key}, json=REPORT)
+    try:
+        assert first.status_code == retry.status_code == 201
+        assert data(first)["_id"] == data(retry)["_id"]
+        other = client.post("/api/reports", headers={**manager, **key}, json={**REPORT, "overall": 2})
+        assert other.status_code == 422                                          # same key, different request
+        assert "idempotency" not in data(client.get(f"/api/reports/{data(first)['_id']}"))
+    finally:
+        client.delete(f"/api/reports/{data(first)['_id']}", headers=manager)
 
 
 def test_only_the_author_can_edit_or_delete(client, scout, report):

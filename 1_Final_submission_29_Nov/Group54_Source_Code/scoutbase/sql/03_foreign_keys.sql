@@ -108,3 +108,6 @@ ALTER TABLE squad_players
 ALTER TABLE watchlist
     ADD CONSTRAINT fk_wl_user   FOREIGN KEY (user_id)   REFERENCES app_users ON DELETE CASCADE,
     ADD CONSTRAINT fk_wl_player FOREIGN KEY (player_id) REFERENCES players ON DELETE CASCADE;
+
+ALTER TABLE idempotency_keys
+    ADD CONSTRAINT fk_idem_user FOREIGN KEY (user_id) REFERENCES app_users ON DELETE CASCADE;

@@ -47,7 +47,14 @@ function messageOf(body, status) {
   return `Request failed (${status})`;
 }
 
-async function request(method, path, { params, body } = {}) {
+// One key per form: a double click or a resubmit after a lost response replays the first
+// result on the server instead of creating a second squad / player / report.
+export function newIdempotencyKey() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+async function request(method, path, { params, body, idempotencyKey } = {}) {
   let url = path;
   if (params) {
     const q = new URLSearchParams();
@@ -58,6 +65,7 @@ async function request(method, path, { params, body } = {}) {
   const headers = { 'Accept': 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (auth.token) headers['Authorization'] = `Bearer ${auth.token}`;
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   const started = performance.now();
   const res = await fetch(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
   let json = null;
@@ -73,7 +81,7 @@ async function request(method, path, { params, body } = {}) {
 export const api = {
   get: (path, params) => request('GET', path, { params }).then(r => r.data),
   getFull: (path, params) => request('GET', path, { params }),
-  post: (path, body = {}) => request('POST', path, { body }).then(r => r.data),
+  post: (path, body = {}, opts = {}) => request('POST', path, { body, idempotencyKey: opts.idempotencyKey }).then(r => r.data),
   put: (path, body = {}) => request('PUT', path, { body }).then(r => r.data),
   patch: (path, body = {}) => request('PATCH', path, { body }).then(r => r.data),
   del: (path) => request('DELETE', path).then(r => r.data),

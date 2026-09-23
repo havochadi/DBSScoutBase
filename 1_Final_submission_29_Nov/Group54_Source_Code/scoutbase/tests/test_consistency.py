@@ -62,10 +62,24 @@ def test_player_documents_match_relational_source(pg_admin, mdb):
     assert len(doc["transfers"]) == row[2]
 
 
+@pytest.fixture(scope="module")
+def bench_ctx(mdb):
+    import psycopg
+
+    from app.config import settings
+    with psycopg.connect(settings().pg_admin_db_dsn) as conn:
+        return W.Context.build(conn, mdb)
+
+
 @pytest.mark.parametrize("key", [w.key for w in W.WORKLOADS])
-def test_every_benchmark_workload_returns_the_same_row_count(pg_admin, mdb, key):
+def test_every_benchmark_workload_returns_the_same_result(pg_admin, mdb, bench_ctx, key):
+    """Equal canonical CONTENT (rows, values and order where order matters), not only equal
+    row counts, for several sampled parameters: the engines answer exactly the same question."""
     import random
     w = W.BY_KEY[key]
-    ctx = W.Context.build(pg_admin, mdb)
-    p = w.params(random.Random(1), ctx)
-    assert w.pg(pg_admin, p) == w.mongo(mdb, p)
+    rnd = random.Random(1)
+    for _ in range(1 if key == "xg_leaders" else 5):
+        p = w.params(rnd, bench_ctx)
+        pg_result, mongo_result = w.canon_pg(w.pg(pg_admin, p)), w.canon_mongo(w.mongo(mdb, p))
+        assert pg_result == mongo_result, f"{key} differs for parameters {p!r}"
+        assert pg_result or key in ("zone_count", "graph_2hop")        # a non-empty answer was compared

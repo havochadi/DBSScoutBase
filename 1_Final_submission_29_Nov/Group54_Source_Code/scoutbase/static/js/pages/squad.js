@@ -24,7 +24,8 @@ export async function render(root, id) {
       h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, sq.name),
         h('p', {}, `${sq.formation} · owned by ${sq.owner_name} · ${sq.is_public ? 'public' : 'private'} · version ${sq.version}`,
           sq.notes ? h('span', { class: 'muted' }, ` — ${sq.notes}`) : null)),
-        h('div', { class: 'actions' }, engine('pg'), canEdit() ? h('button', { class: 'btn', onclick: settings }, '⚙ Settings') : null)));
+        h('div', { class: 'actions' }, engine('pg'), canEdit() ? h('button', { class: 'btn', onclick: settings }, '⚙ Settings') : null)),
+      ...(state.violations.length ? [violationsNote()] : []));
 
     const starters = state.slots.filter(s => s.is_starter);
     const bench = state.slots.filter(s => !s.is_starter);
@@ -36,9 +37,20 @@ export async function render(root, id) {
     clear(side).append(...[].concat(selected ? slotPanel(state.slots.find(s => s.slot_code === selected)) : summaryPanel()));
   }
 
+  // Signings are checked by the trigger; a later transfer or position change can still make a
+  // signed player break a rule. squad_violations() lists those - shown here, never hidden.
+  function violationsNote() {
+    return h('div', { class: 'note warn', style: { marginBottom: '14px' } },
+      h('b', {}, `This lineup breaks ${state.violations.length === 1 ? 'a rule' : `${state.violations.length} rules`} since players changed after signing`),
+      h('ul', { style: { margin: '6px 0', paddingLeft: '18px' } },
+        state.violations.map(v => h('li', {}, `${v.slot_code}: ${v.detail}`))),
+      'Release or replace the players concerned',
+      state.violations.some(v => v.rule === 'club_limit') ? ', or raise the per-club limit in Settings.' : '.');
+  }
+
   function summaryPanel() {
     const sq = state.squad;
-    const spentPct = Math.min(100, 100 * sq.squad_value_eur / sq.budget_eur);
+    const spentPct = Math.min(100, 100 * sq.spent_eur / sq.budget_eur);
     const nat = state.mix.filter(m => m.kind === 'nationality');
     const lg = state.mix.filter(m => m.kind === 'league');
     const ev = state.event_output;
@@ -46,15 +58,16 @@ export async function render(root, id) {
     return [
       card('Squad summary', { engine: 'pg' },
         h('div', { class: 'row', style: { justifyContent: 'space-between' } },
-          h('div', {}, h('small', {}, 'Spent'), h('div', { class: 'hero', style: { fontSize: '34px' } }, fmt.eur(sq.squad_value_eur))),
+          h('div', {}, h('small', {}, 'Spent (price at signing)'), h('div', { class: 'hero', style: { fontSize: '34px' } }, fmt.eur(sq.spent_eur))),
           h('div', { style: { textAlign: 'right' } }, h('small', {}, 'Remaining'), h('div', { style: { fontSize: '20px', fontWeight: 650 } }, fmt.eur(sq.remaining_eur)))),
         h('div', { class: 'bar-meter', style: { margin: '8px 0 12px' }, title: 'Budget used' }, h('i', { style: { width: `${spentPct}%`, background: spentPct > 97 ? 'var(--warn)' : 'var(--brand)' } })),
         h('div', { class: 'grid g3' },
           stat('Players', `${sq.players}/18`), stat('Team chemistry', `${sq.team_chemistry}/100`),
+          stat('Value today', fmt.eur(sq.squad_value_eur)),
           stat('Avg rating XI', sq.avg_rating_xi ?? '–'), stat('Avg age XI', sq.avg_age_xi ?? '–'),
           stat('Clubs', sq.distinct_clubs), stat('Injury days (3y)', fmt.num(sq.injury_days_3y))),
         h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '10px' } },
-          `Budget ${fmt.eur(sq.budget_eur)} · max ${sq.max_per_club} per club · all three rules enforced by trigger t_squad_player_rules`)),
+          `Budget ${fmt.eur(sq.budget_eur)} (counts what each player cost when signed) · max ${sq.max_per_club} per club · all three rules enforced by trigger t_squad_player_rules`)),
       card('Build faster', { sub: 'auto_fill_squad(): fair-share greedy in PL/pgSQL', engine: 'pg' },
         h('div', { class: 'row' },
           btn('Auto-fill XI', () => act(() => api.post(`/api/squads/${id}/autofill`, {}), 'Starting XI filled within budget'), 'primary'),
@@ -62,6 +75,7 @@ export async function render(root, id) {
           btn('Fill bench too', () => act(() => api.post(`/api/squads/${id}/autofill`, { include_bench: true }), 'Squad completed')),
           btn('Clear', () => act(() => api.post(`/api/squads/${id}/clear`), 'Lineup cleared'), 'danger')),
         !canEdit() ? h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Read-only: only the owner can edit this squad.') : null),
+      !ev ? card('Expected output per 90 (starting XI)', { engine: 'mongo' }, empty('Event data is unavailable right now (MongoDB not reachable); the squad itself is unaffected.')) :
       card('Expected output per 90 (starting XI)', { sub: `${ev.covered}/${ev.of} starters have StatsBomb event data`, engine: 'mongo' },
         ev.covered ? h('div', { class: 'grid g3' },
           stat('Non-penalty xG', fmt.num(ev.per90.np_xg, 2)), stat('Expected assists', fmt.num(ev.per90.xa, 2)),
@@ -85,7 +99,9 @@ export async function render(root, id) {
       h('div', { class: 'row' }, h('div', {}, h('b', { style: { fontSize: '16px' } }, linkPlayer(sl.player_id, sl.name)),
         h('div', { class: 'muted' }, `${sl.position} · ${sl.club_name || ''} · ${sl.age} yrs · ${sl.nationality || ''}`)),
         h('span', { class: 'spacer' }), rating(sl.rating)),
-      h('dl', { class: 'kv', style: { marginTop: '10px' } }, h('dt', {}, 'Value'), h('dd', {}, fmt.eur(sl.market_value_eur)),
+      state.violations.filter(v => v.slot_code === sl.slot_code).map(v => h('div', { class: 'note warn', style: { marginTop: '10px' } }, v.detail)),
+      h('dl', { class: 'kv', style: { marginTop: '10px' } }, h('dt', {}, 'Signed for'), h('dd', {}, fmt.eur(sl.cost_eur)),
+        h('dt', {}, 'Value today'), h('dd', {}, fmt.eur(sl.market_value_eur)),
         h('dt', {}, 'Positional fit'), h('dd', {}, sl.fit ? `${sl.fit}%` : '–'),
         h('dt', {}, 'Chemistry'), h('dd', {}, sl.chemistry !== null && sl.chemistry !== undefined ? `${sl.chemistry}/10 (avg link ${sl.link_avg}/3)` : 'bench'),
         h('dt', {}, 'Availability'), h('dd', {}, sl.currently_injured ? h('span', { class: 'status bad' }, '✚ injured') : h('span', { class: 'status good' }, '✓ available'))),

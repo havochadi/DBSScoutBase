@@ -2,7 +2,10 @@
 concurrency, deferrable constraints, row-level security and the stored functions."""
 from __future__ import annotations
 
-from tests.conftest import HAALAND, MBAPPE, data
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from tests.conftest import BARCELONA, HAALAND, MBAPPE, REAL_MADRID, data
 
 
 def _slot(detail, code):
@@ -156,3 +159,113 @@ def test_squad_payload_validation(client, manager):
     r = client.post("/api/squads", headers=manager, json={"name": "too rich", "formation_id": 1,
                                                           "budget_eur": 9_000_000_000})
     assert r.status_code == 422
+
+
+# ------------------------------------------------------------ rules after the player changes
+def test_budget_counts_the_price_paid_not_later_valuations(client, manager, admin, temp_squad, make_player):
+    pid = make_player(value=150_000_000)
+    d = data(client.put(f"/api/squads/{temp_squad}/slots/LST", headers=manager, json={"player_id": pid}))
+    assert d["squad"]["spent_eur"] == 150_000_000
+    data(client.post("/api/admin/valuations", headers=admin, json={
+        "player_id": pid, "valuation_date": "2025-12-01", "value_eur": 400_000_000}))
+    d = data(client.get(f"/api/squads/{temp_squad}", headers=manager))
+    assert d["squad"]["spent_eur"] == 150_000_000 and d["squad"]["remaining_eur"] == 50_000_000
+    assert d["squad"]["squad_value_eur"] == 400_000_000          # today's value is still reported
+    assert d["violations"] == []
+    # nothing about the squad got stuck: captaincy and a budget change still work
+    v = data(client.post(f"/api/squads/{temp_squad}/captain/LST", headers=manager))["squad"]["version"]
+    data(client.patch(f"/api/squads/{temp_squad}", headers=manager, json={"version": v, "budget_eur": 160_000_000}))
+
+
+def test_transfer_that_breaks_the_club_limit_is_flagged(client, manager, admin, temp_squad, make_player):
+    a, b, c = make_player(club=BARCELONA), make_player(club=BARCELONA), make_player(club=REAL_MADRID)
+    for slot, pid in (("LST", a), ("RST", b), ("SUB1", c)):
+        data(client.put(f"/api/squads/{temp_squad}/slots/{slot}", headers=manager, json={"player_id": pid}))
+    moved = data(client.post("/api/admin/transfers", headers=admin, json={
+        "player_id": c, "to_club_id": BARCELONA, "transfer_date": "2025-10-01"}))
+    assert moved["squads_flagged"] == 1                         # the admin sees the consequence
+    d = data(client.get(f"/api/squads/{temp_squad}", headers=manager))
+    assert sorted((v["rule"], v["slot_code"]) for v in d["violations"]) == \
+        [("club_limit", "LST"), ("club_limit", "RST"), ("club_limit", "SUB1")]
+    assert d["squad"]["violations"] == 3
+    # a flagged squad is not stuck: captaincy still works ...
+    v = data(client.post(f"/api/squads/{temp_squad}/captain/LST", headers=manager))["squad"]["version"]
+    # ... tightening the limit further is refused, loosening it resolves the violation
+    r = client.patch(f"/api/squads/{temp_squad}", headers=manager, json={"version": v, "max_per_club": 1})
+    assert r.status_code == 409 and r.json()["code"] == "SB004"
+    d = data(client.patch(f"/api/squads/{temp_squad}", headers=manager, json={"version": v, "max_per_club": 3}))
+    assert d["violations"] == [] and d["squad"]["violations"] == 0
+
+
+def test_signing_into_an_over_limit_club_is_still_refused(client, manager, admin, temp_squad, make_player):
+    a, b, c = make_player(club=BARCELONA), make_player(club=BARCELONA), make_player(club=REAL_MADRID)
+    for slot, pid in (("LST", a), ("RST", b), ("SUB1", c)):
+        data(client.put(f"/api/squads/{temp_squad}/slots/{slot}", headers=manager, json={"player_id": pid}))
+    data(client.post("/api/admin/transfers", headers=admin, json={
+        "player_id": c, "to_club_id": BARCELONA, "transfer_date": "2025-10-01"}))
+    r = client.put(f"/api/squads/{temp_squad}/slots/SUB2", headers=manager,
+                   json={"player_id": make_player(club=BARCELONA)})
+    assert r.status_code == 409 and r.json()["code"] == "SB002"
+
+
+def test_position_change_is_flagged(client, manager, admin, temp_squad, make_player):
+    pid = make_player(position="Centre-Forward")
+    data(client.put(f"/api/squads/{temp_squad}/slots/LST", headers=manager, json={"player_id": pid}))
+    r = data(client.patch(f"/api/admin/players/{pid}", headers=admin, json={"position": "Goalkeeper"}))
+    assert r["squads_flagged"] == 1
+    d = data(client.get(f"/api/squads/{temp_squad}", headers=manager))
+    assert [(v["rule"], v["slot_code"], v["player_id"]) for v in d["violations"]] == [("position", "LST", pid)]
+
+
+def test_concurrent_signings_cannot_overspend(client, manager, temp_squad, make_player):
+    # two EUR 120m strikers for a EUR 200m squad, signed at the same moment: the trigger locks the
+    # squad row, so the second signing sees the first and exactly one of them fits
+    a, b = make_player(value=120_000_000), make_player(value=120_000_000)
+    start = threading.Barrier(2)
+
+    def sign(slot, pid):
+        start.wait()
+        return client.put(f"/api/squads/{temp_squad}/slots/{slot}", headers=manager,
+                          json={"player_id": pid}).status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        codes = sorted(pool.map(sign, ("LST", "RST"), (a, b)))
+    assert codes == [200, 409]
+    assert data(client.get(f"/api/squads/{temp_squad}", headers=manager))["squad"]["spent_eur"] == 120_000_000
+
+
+def test_signing_racing_a_revaluation_never_breaks_the_budget(client, manager, admin, temp_squad, make_player):
+    # the signing prices the player at whichever value was committed when it ran - either way
+    # the squad's spending stays within the budget, and it never changes afterwards
+    pid = make_player(value=100_000_000)
+    start = threading.Barrier(2)
+
+    def sign():
+        start.wait()
+        return client.put(f"/api/squads/{temp_squad}/slots/LST", headers=manager, json={"player_id": pid})
+
+    def revalue():
+        start.wait()
+        return client.post("/api/admin/valuations", headers=admin, json={
+            "player_id": pid, "valuation_date": "2025-12-01", "value_eur": 250_000_000})
+
+    with ThreadPoolExecutor(2) as pool:
+        signing, valuation = pool.submit(sign), pool.submit(revalue)
+        signed, _ = signing.result(), data(valuation.result())
+    spent = data(client.get(f"/api/squads/{temp_squad}", headers=manager))["squad"]["spent_eur"]
+    if signed.status_code == 200:
+        assert spent == 100_000_000
+    else:
+        assert signed.json()["code"] == "SB003" and spent == 0
+
+
+# ------------------------------------------------------------ optimistic concurrency on the lineup
+def test_version_advances_on_every_lineup_change(client, manager, temp_squad):
+    v0 = data(client.put(f"/api/squads/{temp_squad}/slots/LST", headers=manager,
+                         json={"player_id": HAALAND}))["squad"]["version"]
+    v1 = data(client.put(f"/api/squads/{temp_squad}/slots/LST", headers=manager,      # replaces the occupant:
+                         json={"player_id": MBAPPE}))["squad"]["version"]              # ON CONFLICT DO UPDATE
+    v2 = data(client.post(f"/api/squads/{temp_squad}/captain/LST", headers=manager))["squad"]["version"]
+    assert v0 < v1 < v2
+    stale = client.patch(f"/api/squads/{temp_squad}", headers=manager, json={"version": v0, "notes": "stale"})
+    assert stale.status_code == 409

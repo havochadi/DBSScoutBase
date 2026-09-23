@@ -3,19 +3,32 @@ direct connections, so they hold no matter which client writes the data.
 Every PostgreSQL test runs in a transaction that the fixture rolls back."""
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timezone
+
 import psycopg
 import pytest
 from psycopg import errors
-from pymongo.errors import WriteError
+from pymongo import MongoClient
+from pymongo.errors import OperationFailure, WriteError
 
+from app.config import settings
 from tests.conftest import BARCELONA, HAALAND, MAN_CITY, MBAPPE, REAL_MADRID
 
 
 # ------------------------------------------------------------------ integrity constraints
 def test_exclusion_constraint_blocks_overlapping_club_spells(pg_admin):
     with pytest.raises(errors.ExclusionViolation):
+        pg_admin.execute("INSERT INTO player_club_spells (player_id, club_id, during, via_kind, source) "
+                         "VALUES (%s, %s, daterange('2023-01-01', '2023-06-30'), 'Transfer', 'profile')",
+                         (HAALAND, BARCELONA))
+
+
+def test_spell_provenance_must_be_consistent(pg_admin):
+    """A spell sourced from a transfer must reference it; an inferred one must not."""
+    with pytest.raises(errors.CheckViolation):
         pg_admin.execute("INSERT INTO player_club_spells (player_id, club_id, during, via_kind) "
-                         "VALUES (%s, %s, daterange('2023-01-01', '2023-06-30'), 'Transfer')", (HAALAND, BARCELONA))
+                         "VALUES (%s, %s, daterange('1990-01-01', '1990-06-30'), 'Transfer')", (HAALAND, BARCELONA))
 
 
 def test_transfer_must_change_club(pg_admin):
@@ -152,6 +165,94 @@ def test_event_validator_rejects_bad_documents(mdb):
         mdb.events.insert_one({"_id": "pytest-bad", "match_id": 1, "idx": 1, "period": 1, "minute": 200,
                                "second": 0, "type": "Pass", "team": {"id": 1, "name": "x"}})
     assert err.value.code == 121
+
+
+def _real_event(mdb, event_type: str) -> dict:
+    """A copy of a real event under a new id and an unused position in its match."""
+    doc = mdb.events.find_one({"type": event_type})
+    doc.update(_id=f"pytest-{uuid.uuid4()}", idx=10_000_000 + uuid.uuid4().int % 1_000_000)
+    return doc
+
+
+@pytest.mark.parametrize("event_type", ["Pass", "Shot", "Carry", "Pressure", "Half Start"])
+def test_real_events_pass_the_validator(mdb, event_type):
+    doc = _real_event(mdb, event_type)
+    mdb.events.insert_one(doc)
+    mdb.events.delete_one({"_id": doc["_id"]})
+
+
+@pytest.mark.parametrize("event_type, change", [
+    ("Pass", lambda e: e.update(type="Teleport")),                     # not a StatsBomb event type
+    ("Pass", lambda e: e["team"].update(id="1")),                      # team id must be an int
+    ("Pass", lambda e: e["team"].pop("name")),
+    ("Pass", lambda e: e.update(loc=[60, 100])),                       # y beyond the 80-wide pitch
+    ("Pass", lambda e: e.update(loc=[121, 40])),                       # x beyond the 120-long pitch
+    ("Pass", lambda e: e.update(loc=[60, 40, 1])),                     # a point has two coordinates
+    ("Pass", lambda e: e.update(end_loc=[60, -1])),
+    ("Pass", lambda e: e.pop("pass")),                                 # a pass needs its pass payload
+    ("Pass", lambda e: e.update(xg=0.2)),                              # xG belongs to shots only
+    ("Shot", lambda e: e.pop("xg")),
+    ("Shot", lambda e: e.pop("shot")),
+    ("Shot", lambda e: e.update(xg=1.5)),
+    ("Carry", lambda e: e.pop("end_loc")),
+])
+def test_event_validator_rejects_malformed_documents(mdb, event_type, change):
+    """Written straight to MongoDB, bypassing the API: the validator is the last line of defence."""
+    doc = _real_event(mdb, event_type)
+    change(doc)
+    with pytest.raises(WriteError) as err:
+        mdb.events.insert_one(doc)
+    assert err.value.code == 121                                          # DocumentValidationFailure
+
+
+def _report_doc() -> dict:
+    now = datetime.now(timezone.utc)
+    return {"player": {"tm_id": MBAPPE, "name": "x"}, "author": {"user_id": 2, "username": "manager"},
+            "overall": 5, "verdict": "Pass", "summary": "x" * 20, "visibility": "team", "source": "manual",
+            "version": 1, "revisions": [], "created_at": now, "updated_at": now}
+
+
+def test_well_formed_report_passes_the_validator(mdb):
+    rid = mdb.scouting_reports.insert_one(_report_doc()).inserted_id
+    mdb.scouting_reports.delete_one({"_id": rid})
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d.pop("visibility"),                         # the privacy filter reads it: must be present
+    lambda d: d.update(visibility="everyone"),
+    lambda d: d["author"].update(user_id="2"),              # the edit filter compares it to an int
+    lambda d: d["author"].pop("username"),
+    lambda d: d.pop("version"),
+    lambda d: d.update(revisions=[{"at": "yesterday", "by": "x"}]),
+])
+def test_report_validator_guards_the_fields_authorisation_uses(mdb, change):
+    doc = _report_doc()
+    change(doc)
+    with pytest.raises(WriteError) as err:
+        mdb.scouting_reports.insert_one(doc)
+    assert err.value.code == 121
+
+
+@pytest.fixture(scope="module")
+def mdb_web():
+    """The web API's own MongoDB account."""
+    c = MongoClient(settings().mongo_uri, serverSelectionTimeoutMS=5000)
+    yield c[settings().mongo_db]
+    c.close()
+
+
+@pytest.mark.parametrize("coll", ["events", "matches", "player_match_stats", "player_profiles", "player_docs",
+                                  "teammate_graph"])
+def test_web_account_cannot_modify_imported_or_derived_data(mdb_web, coll):
+    with pytest.raises(OperationFailure) as err:
+        mdb_web[coll].update_one({}, {"$set": {"pytest": 1}})
+    assert err.value.code == 13                                            # Unauthorized
+    assert mdb_web[coll].find_one({}) is not None                           # reading is allowed
+
+
+def test_web_account_can_write_user_content(mdb_web):
+    rid = mdb_web.scouting_reports.insert_one(_report_doc()).inserted_id
+    mdb_web.scouting_reports.delete_one({"_id": rid})
 
 
 def test_activity_feed_is_capped(mdb):

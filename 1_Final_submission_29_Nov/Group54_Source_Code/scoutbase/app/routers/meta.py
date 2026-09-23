@@ -1,10 +1,12 @@
 """Platform metadata: row counts across both databases, versions, data snapshot date."""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-from app.db import mongo, pg
+from app import activity, sync
+from app.db import Principal, mongo, pg
 from app.responses import ok
+from app.security import optional_user
 
 router = APIRouter(prefix="/api", tags=["meta"])
 
@@ -28,10 +30,13 @@ def meta():
         info = db.one("""SELECT current_setting('server_version') AS version, data_as_of() AS data_as_of,
                                 pg_size_pretty(pg_database_size(current_database())) AS size""",
                       label="server info")
+        sync_status = sync.status(db)
     pg_counts = {r["name"]: r["approx_rows"] for r in counts if r["approx_rows"]}
     m = mongo()
     mongo_counts = {c: m.db[c].estimated_document_count() for c in MONGO_COLLECTIONS}
     mstats = m.db.command("dbStats")
+    full = m.db.sync_state.find_one({"_id": "full_refresh"}, {"_id": 0, "at": 1})
+    sync_status["last_full_refresh"] = full["at"] if full else None
     return ok({
         "postgres": {"version": info["version"], "size": info["size"], "rows": pg_counts,
                      "total_rows": sum(pg_counts.values())},
@@ -39,14 +44,17 @@ def meta():
                     "total_documents": sum(mongo_counts.values()),
                     "storage_mb": round(mstats["storageSize"] / 1e6), "data_mb": round(mstats["dataSize"] / 1e6)},
         "data_as_of": info["data_as_of"],
+        # MongoDB's copies of PostgreSQL data (player_docs, teammate_graph) are current when nothing is pending
+        "sync": sync_status,
     })
 
 
 @router.get("/activity")
-def recent_activity(limit: int = 12):
-    rows = mongo().find("activity_feed", {}, {"_id": 0, "ts": 1, "user": 1, "action": 1, "details": 1},
+def recent_activity(limit: int = 12, user: Principal = Depends(optional_user)):
+    rows = mongo().find("activity_feed", activity.visible_filter(user),
+                        {"_id": 0, "ts": 1, "user": 1, "action": 1, "audience": 1, "details": 1},
                         sort=[("$natural", -1)], limit=min(limit, 50),
-                        label="activity feed: capped collection in insertion order ($natural)")
+                        label="activity feed: public entries + your own ($natural = insertion order)")
     return ok(rows)
 
 

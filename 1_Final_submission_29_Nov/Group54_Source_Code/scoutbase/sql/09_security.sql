@@ -4,6 +4,14 @@
 --   scoutbase_app       LOGIN  - used by the FastAPI backend
 --   scoutbase_readonly  group  - SELECT-only analytics access
 --   scoutbase_analyst   LOGIN  - member of scoutbase_readonly (e.g. for BI tools)
+--
+-- Trust boundary: the policies below read the caller's identity from app_user_id() and
+-- app_role(), which the backend sets per transaction with set_config() after verifying
+-- the user's JWT. PostgreSQL cannot verify that identity itself - anyone holding the
+-- scoutbase_app password can claim any user or role. RLS therefore enforces per-user
+-- rules against bugs in the API code (a query that forgets a WHERE owner = ...), not
+-- against a compromised backend credential; that credential must be protected like a
+-- superuser secret for the application's data.
 -- =============================================================================
 
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
@@ -32,6 +40,10 @@ GRANT SELECT ON v_squad_overview TO scoutbase_app;
 GRANT INSERT, UPDATE, DELETE ON players, clubs, transfers, market_valuations, player_club_spells,
                                 player_citizenships, sb_player_links TO scoutbase_app;
 GRANT SELECT ON audit_log TO scoutbase_app;          -- no INSERT/UPDATE/DELETE: tamper-proof
+-- outbox: the API queues activity entries; the sync worker (same login) marks rows delivered
+GRANT SELECT, INSERT, UPDATE, DELETE ON sync_outbox TO scoutbase_app;
+GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO scoutbase_app;
+GRANT SELECT ON v_club_reconciliation TO scoutbase_app, scoutbase_readonly;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO scoutbase_app;
 
 -- SECURITY DEFINER functions: callable only by the application role
@@ -75,6 +87,12 @@ CREATE POLICY sp_write ON squad_players FOR ALL
 ALTER TABLE watchlist ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS wl_owner ON watchlist;
 CREATE POLICY wl_owner ON watchlist FOR ALL
+    USING (user_id = app_user_id()) WITH CHECK (user_id = app_user_id());
+
+-- idempotency keys (and the responses stored with them) belong to one user
+ALTER TABLE idempotency_keys ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS idem_owner ON idempotency_keys;
+CREATE POLICY idem_owner ON idempotency_keys FOR ALL
     USING (user_id = app_user_id()) WITH CHECK (user_id = app_user_id());
 
 -- reference data: everyone reads, only admins write (defence in depth behind the API check)

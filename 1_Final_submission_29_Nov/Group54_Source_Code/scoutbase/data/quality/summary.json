@@ -1,0 +1,73 @@
+{
+ "club_history": {
+  "snapshot": "2025-09-11",
+  "players_with_a_move_by_then": 91207,
+  "disagreements": 2079,
+  "by_category": {
+   "retired": 1289,
+   "without club or unknown": 451,
+   "unresolved conflict": 181,
+   "move dated after the snapshot": 106,
+   "reserve or youth side": 51,
+   "unrecorded move (dated by profile)": 1
+  },
+  "club_spells": {
+   "inferred_from_profile": 1,
+   "open_end_uncertain": 1921,
+   "recorded": 836096
+  }
+ },
+ "player_links": {
+  "statsbomb_players": 2425,
+  "linked": 2000,
+  "unmatched": 425,
+  "heuristic_confidence": {
+   "mean": 0.981,
+   "min": 0.659,
+   "note": "a score, not a measured probability of a correct link"
+  },
+  "position_group": {
+   "compared": 1675,
+   "same_group": 1409,
+   "goalkeeper_conflicts": 8
+  },
+  "national_team_shirt": {
+   "compared": 1222,
+   "same_number": 934
+  },
+  "links_with_namesakes": 70,
+  "review_sample": {
+   "rows": 65,
+   "file": "data/quality/link_review_sample.csv",
+   "by_reason": {
+    "random link": {
+     "correct": 20
+    },
+    "lowest confidence": {
+     "correct": 3,
+     "wrong": 9
+    },
+    "unmatched": {
+     "correct": 10
+    },
+    "namesake(s) of the same nationality": {
+     "correct": 13,
+     "wrong": 1,
+     "unsure": 1
+    },
+    "goalkeeper conflict": {
+     "wrong": 8
+    }
+   },
+   "precision_random_links": {
+    "correct": 20,
+    "judged": 20,
+    "estimate": 1.0,
+    "wilson_95": [
+     0.839,
+     1.0
+    ]
+   }
+  }
+ }
+}

@@ -3,6 +3,9 @@ import { h, clear, fmt, card, table, pageHead, field, debounce, modal, toast, li
 import { openReportEditor } from './_report.js';
 import { requireLogin } from '../app.js';
 
+// a report outlives its player: deleted players keep their name but lose the link
+const playerRef = (p) => p.deleted_at ? h('span', { title: 'player removed' }, `${p.name} (removed)`) : linkPlayer(p.tm_id, p.name);
+
 export async function render(root) {
   const st = { q: '', verdict: '', tag: '', mine: false };
   const list = h('div', { class: 'grid' });
@@ -44,7 +47,7 @@ export async function render(root) {
       card('Top tags', { sub: '$facet branch 2: $unwind + $sortByCount', engine: 'mongo' },
         h('div', { class: 'chips' }, (stats.top_tags || []).map(t => h('span', { class: 'pill', style: { cursor: 'pointer' }, onclick: () => { st.tag = t._id; load(); } }, `#${t._id} · ${t.count}`)))),
       card('Highest rated', { sub: '$facet branch 3: $sort + $limit', engine: 'mongo' },
-        table([{ label: 'Player', render: x => linkPlayer(x.player.tm_id, x.player.name) }, { label: 'Overall', align: 'r', key: 'overall' },
+        table([{ label: 'Player', render: x => playerRef(x.player) }, { label: 'Overall', align: 'r', key: 'overall' },
           { label: 'Potential', align: 'r', key: 'potential' }], stats.top_rated || [])),
       card('Authors', { engine: 'mongo' }, table([{ label: 'Scout', render: x => x._id }, { label: 'Reports', align: 'r', key: 'n' }], stats.by_author || [])));
   }
@@ -64,7 +67,9 @@ export async function render(root) {
         table([{ label: 'When', render: x => fmt.date(x.at) }, { label: 'By', key: 'by' },
           { label: 'Previous values', render: x => h('code', {}, JSON.stringify(x.previous)) }], r.revisions.slice().reverse())) : null,
       h('details', {}, h('summary', { class: 'muted' }, 'Raw MongoDB document'), h('pre', { class: 'code' }, JSON.stringify(r, null, 2))),
-      h('div', { class: 'row' }, linkPlayer(r.player.tm_id, 'Open player profile →')),
+      h('div', { class: 'row' }, r.player.deleted_at
+        ? h('span', { class: 'muted' }, 'This player has since been removed from the database; the report is kept.')
+        : linkPlayer(r.player.tm_id, 'Open player profile →')),
     ], canEdit ? [
       { label: 'Delete', kind: 'danger', onClick: async () => { await api.del(`/api/reports/${id}`); toast('Report deleted'); load(); } },
       { label: 'Edit', kind: 'primary', onClick: async () => { openReportEditor({ report: r, onSaved: load }); return true; } },

@@ -133,13 +133,21 @@ CREATE TABLE IF NOT EXISTS transfers (
 
 -- Where each player was, over time (derived from transfers with LEAD()).
 -- Range type + GiST exclusion constraint: a player can never be at two clubs at once.
+-- Source precedence (see load_postgres.reconcile_spells and v_club_reconciliation):
+-- recorded transfers date the history; the profile snapshot (players.current_club_id)
+-- is authoritative for where a player is now. Where the two disagree nothing is
+-- silently overwritten: the spell is flagged, or inferred from the profile and marked so.
 CREATE TABLE IF NOT EXISTS player_club_spells (
-    player_id    INTEGER   NOT NULL,
-    club_id      INTEGER   NOT NULL,
-    during       daterange NOT NULL CHECK (NOT isempty(during)),
-    via_kind     transfer_kind NOT NULL,
-    transfer_id  BIGINT,                         -- FK -> transfers (move that started the spell)
-    PRIMARY KEY (player_id, during)
+    player_id      INTEGER   NOT NULL,
+    club_id        INTEGER   NOT NULL,
+    during         daterange NOT NULL CHECK (NOT isempty(during)),
+    via_kind       transfer_kind NOT NULL,
+    transfer_id    BIGINT,                       -- FK -> transfers (move that started the spell)
+    source         TEXT NOT NULL DEFAULT 'transfer'
+                   CHECK (source IN ('transfer', 'profile')),   -- 'profile' = inferred, no recorded move
+    end_uncertain  BOOLEAN NOT NULL DEFAULT FALSE,  -- open-ended here, but the profile shows him elsewhere
+    PRIMARY KEY (player_id, during),
+    CHECK ((source = 'transfer') = (transfer_id IS NOT NULL))
     -- EXCLUDE constraint ex_no_overlapping_spells is added after the bulk load (03_foreign_keys.sql)
 );
 
@@ -322,11 +330,19 @@ CREATE TABLE IF NOT EXISTS squads (
     UNIQUE (squad_id, formation_id)                -- target of the composite FK below
 );
 
+-- formation_id is functionally dependent on squad_id alone (a partial dependency on the
+-- key (squad_id, slot_code), so this table is deliberately not in 2NF): the redundant copy
+-- is what lets the composite foreign key fk_sp_slot prove that the slot belongs to the
+-- squad's own formation, and fk_sp_squad (squad_id, formation_id) keeps the copy equal to
+-- squads.formation_id (ON UPDATE CASCADE), so the redundancy cannot drift.
 CREATE TABLE IF NOT EXISTS squad_players (
     squad_id      INTEGER  NOT NULL,
     formation_id  SMALLINT NOT NULL,
     slot_code     TEXT     NOT NULL,
     player_id     INTEGER  NOT NULL,               -- FK -> players
+    -- acquisition cost: the player's market value when he was signed, set by
+    -- t_squad_player_rules and never re-priced; the budget rule counts this
+    cost_eur      eur      NOT NULL,
     is_captain    BOOLEAN  NOT NULL DEFAULT FALSE,
     added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (squad_id, slot_code),
@@ -343,6 +359,37 @@ CREATE TABLE IF NOT EXISTS watchlist (
     note       TEXT CHECK (length(note) <= 500),
     added_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, player_id)
+);
+
+-- Transactional outbox for PostgreSQL -> MongoDB synchronisation. Rows are written in the
+-- SAME transaction as the change they describe (by triggers, and by the API for activity
+-- entries), so a row exists if and only if the change committed. app/sync.py delivers them
+-- to MongoDB afterwards; delivery is idempotent, so a crash before processed_at is set
+-- only causes a harmless retry.
+CREATE TABLE IF NOT EXISTS sync_outbox (
+    outbox_id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    topic         TEXT NOT NULL CHECK (topic IN ('player', 'activity')),
+    entity_id     INTEGER,                        -- players.player_id, for topic 'player'
+    payload       JSONB,                          -- the activity entry, for topic 'activity'
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    attempts      SMALLINT NOT NULL DEFAULT 0,
+    last_error    TEXT,
+    processed_at  TIMESTAMPTZ,
+    CHECK ((topic = 'player') = (entity_id IS NOT NULL)),
+    CHECK ((topic = 'activity') = (payload IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS ix_outbox_pending ON sync_outbox (outbox_id) WHERE processed_at IS NULL;
+
+-- A retried POST that carries the same Idempotency-Key gets the first response back
+-- instead of creating a second squad or player.
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    user_id       INTEGER NOT NULL,               -- FK -> app_users
+    key           TEXT NOT NULL CHECK (length(key) BETWEEN 8 AND 100),
+    endpoint      TEXT NOT NULL,
+    request_hash  TEXT NOT NULL,
+    response      JSONB,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, key)
 );
 
 -- tamper-evident audit trail (written only by a SECURITY DEFINER trigger)

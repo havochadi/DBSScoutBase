@@ -1,23 +1,23 @@
 INF2003 Database Systems - Group 54 - Scoutbase
 ================================================
 
-FIRST: combine the source-code zip
-    Group54_Source_Code.zip is in 10 parts because transfers to your computer are
-    capped at 20 MB per file. In 1_Final_submission_29_Nov, do one of these:
-      - 7-Zip File Manager: select Group54_Source_Code.zip.001, then File > Combine Files
-      - or type cmd in File Explorer's address bar (while in that folder), press Enter, run:
-        copy /b Group54_Source_Code.zip.001+Group54_Source_Code.zip.002+Group54_Source_Code.zip.003+Group54_Source_Code.zip.004+Group54_Source_Code.zip.005+Group54_Source_Code.zip.006+Group54_Source_Code.zip.007+Group54_Source_Code.zip.008+Group54_Source_Code.zip.009+Group54_Source_Code.zip.010 Group54_Source_Code.zip
-    Check it: Properties should show 172 MB (181,178,441 bytes). Then delete the ten
-    .0xx parts.
+FIRST: make the source-code zip
+    Group54_Source_Code.zip (about 172 MB) is over GitHub's 100 MB file limit, so the
+    repository keeps the same files unzipped in 1_Final_submission_29_Nov/Group54_Source_Code.
+    From the repository folder, after committing any changes, run:
+        git -c core.autocrlf=false archive --format=zip -o 1_Final_submission_29_Nov/Group54_Source_Code.zip HEAD:1_Final_submission_29_Nov/Group54_Source_Code
+    It contains only committed files (never .env, .venv or caches), with one top-level
+    folder, scoutbase.
 
 1_Final_submission_29_Nov    XSite group dropbox, 29 Nov, 11:30 pm
     The brief asks for ONE .zip containing the final report (PDF), the slides (PPTX),
     the video (MP4) and the source code (zip). This folder has three of the four:
         Group54_Final_Report.pdf
         Group54_Slides.pptx
-        Group54_Source_Code.zip     source code, data and user manual (submit as it is)
+        Group54_Source_Code.zip     source code, data and user manual (made as above)
     Record the video with the script in 3_Working_files, save it in this folder as
-    Group54_Video.mp4, then zip the four files and submit that zip.
+    Group54_Video.mp4, then zip the four files and submit that zip. (The unzipped
+    Group54_Source_Code folder is for the repository only; do not submit it separately.)
 
 2_Progress_report_4_Oct      XSite group dropbox, 4 Oct, 11:30 pm
         Group54_Progress_Report.pdf  single file, 2 pages
@@ -30,8 +30,19 @@ FIRST: combine the source-code zip
                                             script from the benchmark results
 
 Before submitting
-    - Re-run the benchmark on MongoDB 8 (user manual, section 9) and, if the numbers
-      change, rebuild the documents with report_sources.zip (see its README.txt).
+    - Confirm the player-link review. The 65 verdicts in
+      Group54_Source_Code/scoutbase/data/quality/link_review_verdicts.csv are marked
+      "AI-assisted (to confirm)": check each one against Transfermarkt and StatsBomb, fix
+      any verdict you disagree with and put your name in reviewed_by. Then run
+      python -m etl.data_quality and rebuild the documents: Appendix E of the final
+      report quotes these figures.
+    - Record the video. The script (3_Working_files/Group54_Video_Script.pdf) runs about
+      9 min 40 s. Several slides changed in this update, and the speaker notes for
+      slides 5, 6, 12 and 16-18 were rewritten.
     - Confirm Appendix C (team contributions) and Appendix D (use of generative AI)
       in the final report.
     - Add student IDs to the covers if the module requires them.
+    - The benchmark was re-run on PostgreSQL 17 and MongoDB 8.0 on 23 Sep and the
+      documents were rebuilt from it. If you run it again (user manual, section 9),
+      rebuild them with report_sources.zip (see its README.txt).
+    - The PDFs were exported from Word; the final report's body ends on page 10.

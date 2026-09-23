@@ -7,7 +7,10 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
+from app import activity, idempotency
 from app.db import Principal, mongo, pg
 from app.responses import oid, ok
 from app.security import current_user, no_operators, optional_user
@@ -63,6 +66,7 @@ class ReportIn(BaseModel):
 
 
 class ReportPatch(BaseModel):
+    version: int | None = Field(None, ge=1)          # optional optimistic check: the version the client edited
     overall: int | None = Field(None, ge=1, le=10)
     potential: int | None = Field(None, ge=1, le=10)
     verdict: Literal["Sign", "Monitor", "Pass"] | None = None
@@ -96,10 +100,10 @@ def search(q: str | None = Query(None, max_length=80), verdict: Literal["Sign", 
         flt["player.tm_id"] = player_id
     if mine and user.user_id:
         flt["author.user_id"] = user.user_id
-    projection = {"revisions": 0}
+    projection = {"revisions": 0, "idempotency": 0}
     if q:
         flt["$text"] = {"$search": q}
-        projection = {"revisions": 0, "score": {"$meta": "textScore"}}
+        projection = {"revisions": 0, "idempotency": 0, "score": {"$meta": "textScore"}}
         sort = [("score", {"$meta": "textScore"})]
         label = "full-text search ($text on weighted text index)"
     else:
@@ -147,14 +151,16 @@ def draft(player_id: int):
 
 @router.get("/{report_id}")
 def get_report(report_id: str, user: Principal = Depends(optional_user)):
-    doc = mongo().one("scouting_reports", {"_id": oid(report_id), **_visible(user)}, label="report by _id")
+    doc = mongo().one("scouting_reports", {"_id": oid(report_id), **_visible(user)}, {"idempotency": 0},
+                      label="report by _id")
     if not doc:
         raise HTTPException(404, "Report not found")
     return ok(doc)
 
 
 @router.post("", status_code=201)
-def create(body: ReportIn, user: Principal = Depends(current_user)):
+def create(body: ReportIn, user: Principal = Depends(current_user),
+           key: str | None = Depends(idempotency.header)):
     no_operators(body.ratings)
     with pg(user) as db:
         player = db.one("SELECT player_id, name, position FROM players WHERE player_id = %s", (body.player_id,),
@@ -163,21 +169,32 @@ def create(body: ReportIn, user: Principal = Depends(current_user)):
         raise HTTPException(404, "Unknown player")
     now = datetime.now(timezone.utc)
     doc = body.model_dump(exclude={"player_id"})
-    doc["matches_watched"] = [m for m in doc["matches_watched"]]
     doc.update({"player": {"tm_id": player["player_id"], "name": player["name"], "position": player["position"]},
                 "author": {"user_id": user.user_id, "username": user.username},
-                "source": "manual", "revisions": [], "created_at": now, "updated_at": now})
+                "source": "manual", "version": 1, "revisions": [], "created_at": now, "updated_at": now})
     if doc["potential"] is None:
         doc.pop("potential")
-    res = mongo().write("scouting_reports", "insert_one", doc, label="insert report ($jsonSchema validated)")
-    mongo().write("activity_feed", "insert_one", {"ts": now, "user": user.username, "action": "report-created",
-                                                  "details": {"player": player["name"]}}, label="activity feed")
+    digest = idempotency.request_hash(body.model_dump())
+    if key is not None:
+        doc["idempotency"] = {"key": key, "hash": digest}
+    try:
+        res = mongo().write("scouting_reports", "insert_one", doc, label="insert report ($jsonSchema validated)")
+    except DuplicateKeyError:
+        # the unique (author, idempotency.key) index: this request was already carried out
+        prev = mongo().one("scouting_reports", {"author.user_id": user.user_id, "idempotency.key": key},
+                           {"idempotency": 1}, label="replay: report created by the first attempt") if key else None
+        if prev is None:
+            raise
+        if prev["idempotency"]["hash"] != digest:
+            raise HTTPException(422, "This Idempotency-Key was already used for a different request")
+        return ok({"_id": prev["_id"]})
+    activity.best_effort(user, "report-created", public=body.visibility == "team", player=player["name"])
     return ok({"_id": res.inserted_id})
 
 
 @router.patch("/{report_id}")
 def update(report_id: str, body: ReportPatch, user: Principal = Depends(current_user)):
-    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    changes = {k: v for k, v in body.model_dump(exclude={"version"}).items() if v is not None}
     if not changes:
         raise HTTPException(400, "Nothing to update")
     if "ratings" in changes:
@@ -195,16 +212,32 @@ def update(report_id: str, body: ReportPatch, user: Principal = Depends(current_
     flt = {"_id": oid(report_id)}
     if user.role != "admin":
         flt["author.user_id"] = user.user_id              # only the author may edit
-    before = m.one("scouting_reports", flt, {k: 1 for k in changes}, label="read previous values")
-    if not before:
-        raise HTTPException(404, "Report not found or not yours")
+    if body.version is not None:
+        flt["version"] = body.version                     # optimistic check requested by the client
     now = datetime.now(timezone.utc)
-    revision = {"at": now, "by": user.username, "previous": {k: before.get(k) for k in changes}}
-    m.write("scouting_reports", "update_one", flt,
-            {"$set": {**changes, "updated_at": now},
-             "$push": {"revisions": {"$each": [revision], "$slice": -20}}},   # bounded history array
-            label="atomic update: $set + $push/$slice revision (single-document atomicity)")
-    return ok(m.one("scouting_reports", {"_id": oid(report_id)}, label="updated report"))
+
+    def lit(v):                                           # user data is never evaluated as an expression
+        return {"$literal": v}
+
+    # ONE single-document update (an update pipeline, MongoDB 4.2+): the values being replaced are
+    # read from the document as it is when the write is applied, so concurrent edits cannot archive
+    # the same old value twice or lose an intermediate one - no separate read, no race window
+    revision = {"at": lit(now), "by": lit(user.username), "version": "$version",
+                "previous": {k: {"$ifNull": [f"${k}", None]} for k in changes}}
+    pipeline = [
+        {"$set": {"revisions": {"$slice": [{"$concatArrays": ["$revisions", [revision]]}, -20]},
+                  "version": {"$add": ["$version", 1]}}},
+        {"$set": {**{k: lit(v) for k, v in changes.items()}, "updated_at": lit(now)}},
+    ]
+    doc = m.write("scouting_reports", "find_one_and_update", flt, pipeline, projection={"idempotency": 0},
+                  return_document=ReturnDocument.AFTER,
+                  label="atomic update pipeline: archive previous values + bump version + $set (bounded to 20)")
+    if doc is None:
+        flt.pop("version", None)
+        if body.version is not None and m.one("scouting_reports", flt, {"_id": 1}, label="exists?"):
+            raise HTTPException(409, "This report was changed elsewhere - reload and try again")
+        raise HTTPException(404, "Report not found or not yours")
+    return ok(doc)
 
 
 @router.delete("/{report_id}")

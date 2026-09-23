@@ -1,7 +1,15 @@
-"""MongoDB collection definitions: JSON-Schema validators and index specifications.
+"""MongoDB collection definitions: JSON-Schema validators, index specifications and the
+privileges of the two application accounts.
 
 Kept in one module so the loader, the tests and the report all use the same
 source of truth for the document model.
+
+Schema evolution: validators are strict (validationLevel "strict", validationAction
+"error"). apply_validators() creates the collections or, for existing ones, replaces the
+rules with collMod (needs the admin account), so a changed rule can be applied to a live
+database once its documents conform; otherwise rebuild with `python -m etl.load_mongo
+--reset`. The StatsBomb event types are an explicit enum: a new type in a future data
+release is rejected at load time (not silently stored) until it is added to EVENT_TYPES.
 """
 from __future__ import annotations
 
@@ -9,10 +17,35 @@ from pymongo import ASCENDING, DESCENDING, GEO2D, TEXT, IndexModel
 
 NUM = ["double", "int", "long", "decimal"]
 
+# every event type in the StatsBomb open data this project loads (v4 specification)
+EVENT_TYPES = [
+    "50/50", "Bad Behaviour", "Ball Receipt*", "Ball Recovery", "Block", "Carry", "Clearance", "Dispossessed",
+    "Dribble", "Dribbled Past", "Duel", "Error", "Foul Committed", "Foul Won", "Goal Keeper", "Half End",
+    "Half Start", "Injury Stoppage", "Interception", "Miscontrol", "Offside", "Own Goal Against", "Own Goal For",
+    "Pass", "Player Off", "Player On", "Pressure", "Referee Ball-Drop", "Shield", "Shot", "Starting XI",
+    "Substitution", "Tactical Shift",
+]
+
+# StatsBomb pitch: x 0-120 along the length, y 0-80 across
+PITCH_POINT = {"bsonType": "array", "minItems": 2, "maxItems": 2, "additionalItems": False,
+               "items": [{"bsonType": NUM, "minimum": 0, "maximum": 120},
+                         {"bsonType": NUM, "minimum": 0, "maximum": 80}]}
+TEAM_REF = {"bsonType": "object", "required": ["id", "name"],
+            "properties": {"id": {"bsonType": "int"}, "name": {"bsonType": "string", "minLength": 1}}}
+
+
+def _payload_rule(event_type: str, required: list[str], payload: str | None) -> dict:
+    """'not this type, or carries its payload' - JSON Schema without if/then."""
+    rule: dict = {"required": required}
+    if payload:
+        rule["properties"] = {payload: {"bsonType": "object"}}
+    return {"anyOf": [{"properties": {"type": {"not": {"enum": [event_type]}}}}, rule]}
+
+
 EVENT_VALIDATOR = {
     "$jsonSchema": {
         "bsonType": "object",
-        "required": ["_id", "match_id", "idx", "period", "minute", "second", "type", "team"],
+        "required": ["_id", "match_id", "idx", "period", "minute", "second", "type", "team", "comp"],
         "properties": {
             "_id": {"bsonType": "string", "description": "StatsBomb event UUID"},
             "match_id": {"bsonType": "int"},
@@ -21,19 +54,28 @@ EVENT_VALIDATOR = {
             # 150, not 120: penalty shoot-outs (period 5) run past minute 130
             "minute": {"bsonType": "int", "minimum": 0, "maximum": 150},
             "second": {"bsonType": "int", "minimum": 0, "maximum": 59},
-            "type": {"bsonType": "string"},
-            "team": {"bsonType": "object", "required": ["id", "name"]},
+            "type": {"enum": EVENT_TYPES},
+            "comp": {"bsonType": "string"},
+            "team": TEAM_REF,
+            "possession_team": TEAM_REF,
             "player": {
                 "bsonType": "object", "required": ["id", "name"],
                 "properties": {"id": {"bsonType": "int"}, "name": {"bsonType": "string"},
                                "tm_id": {"bsonType": ["int", "null"]}},
             },
-            "loc": {"bsonType": "array", "minItems": 2, "maxItems": 2,
-                    "items": {"bsonType": NUM, "minimum": 0, "maximum": 120}},
-            "end_loc": {"bsonType": "array", "minItems": 2, "maxItems": 2},
+            "loc": PITCH_POINT,
+            "end_loc": PITCH_POINT,
             "xg": {"bsonType": NUM, "minimum": 0, "maximum": 1},
             "outcome": {"bsonType": "string"},
+            "is_goal": {"bsonType": "bool"},
         },
+        "allOf": [
+            _payload_rule("Shot", ["loc", "end_loc", "xg", "outcome", "is_goal", "shot"], "shot"),
+            _payload_rule("Pass", ["loc", "end_loc", "outcome", "pass"], "pass"),
+            _payload_rule("Carry", ["loc", "end_loc", "carry"], "carry"),
+            # expected goals only make sense on shots
+            {"anyOf": [{"properties": {"type": {"enum": ["Shot"]}}}, {"not": {"required": ["xg"]}}]},
+        ],
     }
 }
 
@@ -56,11 +98,16 @@ MATCH_VALIDATOR = {
 REPORT_VALIDATOR = {
     "$jsonSchema": {
         "bsonType": "object",
-        "required": ["player", "author", "overall", "verdict", "summary", "created_at"],
+        # every field the authorisation filter (_visible) and the edit filter read is required
+        "required": ["player", "author", "overall", "verdict", "summary", "visibility", "source", "version",
+                     "revisions", "created_at", "updated_at"],
         "properties": {
             "player": {"bsonType": "object", "required": ["tm_id", "name"],
-                       "properties": {"tm_id": {"bsonType": "int"}, "name": {"bsonType": "string"}}},
-            "author": {"bsonType": "object", "required": ["user_id", "username"]},
+                       "properties": {"tm_id": {"bsonType": "int"}, "name": {"bsonType": "string"},
+                                      "deleted_at": {"bsonType": "date"}}},
+            "author": {"bsonType": "object", "required": ["user_id", "username"],
+                       "properties": {"user_id": {"bsonType": "int"},
+                                      "username": {"bsonType": "string", "minLength": 1}}},
             "overall": {"bsonType": "int", "minimum": 1, "maximum": 10},
             "potential": {"bsonType": "int", "minimum": 1, "maximum": 10},
             "verdict": {"enum": ["Sign", "Monitor", "Pass"]},
@@ -73,12 +120,37 @@ REPORT_VALIDATOR = {
             "matches_watched": {"bsonType": "array", "maxItems": 50},
             "visibility": {"enum": ["private", "team"]},
             "source": {"enum": ["manual", "auto-draft"]},
-            "revisions": {"bsonType": "array", "maxItems": 20},
+            "version": {"bsonType": "int", "minimum": 1},
+            "revisions": {"bsonType": "array", "maxItems": 20, "items": {
+                "bsonType": "object", "required": ["at", "by", "version", "previous"],
+                "properties": {"at": {"bsonType": "date"}, "by": {"bsonType": "string"},
+                               "version": {"bsonType": "int"}, "previous": {"bsonType": "object"}}}},
+            "idempotency": {"bsonType": "object", "required": ["key", "hash"],
+                            "properties": {"key": {"bsonType": "string", "minLength": 8, "maxLength": 100},
+                                           "hash": {"bsonType": "string"}}},
             "created_at": {"bsonType": "date"},
             "updated_at": {"bsonType": "date"},
         },
     }
 }
+
+ACTIVITY_VALIDATOR = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["ts", "action", "audience"],
+        "properties": {
+            "ts": {"bsonType": "date"},
+            "action": {"bsonType": "string"},
+            # private entries are shown only to their own user (and to admins)
+            "audience": {"enum": ["public", "private"]},
+            "user": {"bsonType": ["string", "null"]},
+            "details": {"bsonType": "object"},
+        },
+    }
+}
+
+VALIDATORS = {"events": EVENT_VALIDATOR, "matches": MATCH_VALIDATOR, "scouting_reports": REPORT_VALIDATOR,
+              "activity_feed": ACTIVITY_VALIDATOR}
 
 INDEXES: dict[str, list[IndexModel]] = {
     "events": [
@@ -125,6 +197,9 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("author.user_id", ASCENDING), ("updated_at", DESCENDING)], name="author_updated"),
         IndexModel([("tags", ASCENDING)], name="tags"),
         IndexModel([("verdict", ASCENDING), ("overall", DESCENDING)], name="verdict_overall"),
+        # a retried POST with the same Idempotency-Key finds the report it already created
+        IndexModel([("author.user_id", ASCENDING), ("idempotency.key", ASCENDING)], name="author_idempotency",
+                   unique=True, partialFilterExpression={"idempotency.key": {"$exists": True}}),
     ],
     "player_docs": [
         IndexModel([("club.id", ASCENDING)], name="club"),
@@ -137,3 +212,35 @@ INDEXES: dict[str, list[IndexModel]] = {
 }
 
 CAPPED = {"activity_feed": {"size": 2 * 1024 * 1024, "max": 5000}}
+
+# ------------------------------------------------------------------ application accounts
+# Least privilege per component. The web API reads everything but writes only the
+# collections users create content in. Only the synchronisation worker may change the
+# collections derived from PostgreSQL or from the StatsBomb import.
+WEB_ROLE, SYNC_ROLE = "scoutbase_web", "scoutbase_sync"
+WEB_WRITES = {"scouting_reports": ["insert", "update", "remove"], "activity_feed": ["insert"],
+              "benchmark_runs": ["insert"]}
+SYNC_WRITES = {"player_docs": ["insert", "update", "remove"], "teammate_graph": ["insert", "update", "remove"],
+               "events": ["update"], "matches": ["update"], "player_match_stats": ["update"],
+               "player_profiles": ["update"], "scouting_reports": ["update"], "activity_feed": ["insert"],
+               "sync_state": ["insert", "update"]}
+READ_ACTIONS = ["find", "listCollections", "listIndexes", "collStats", "dbStats"]
+
+
+def role_privileges(db_name: str, writes: dict[str, list[str]]) -> list[dict]:
+    return [{"resource": {"db": db_name, "collection": ""}, "actions": READ_ACTIONS},
+            *({"resource": {"db": db_name, "collection": coll}, "actions": actions}
+              for coll, actions in writes.items())]
+
+
+def apply_validators(db) -> None:
+    """Create the validated collections, or update the rules of existing ones (collMod)."""
+    existing = set(db.list_collection_names())
+    for name, validator in VALIDATORS.items():
+        if name in existing:
+            db.command("collMod", name, validator=validator, validationLevel="strict", validationAction="error")
+        elif name in CAPPED:
+            db.create_collection(name, capped=True, **CAPPED[name], validator=validator,
+                                 validationLevel="strict", validationAction="error")
+        else:
+            db.create_collection(name, validator=validator, validationLevel="strict", validationAction="error")

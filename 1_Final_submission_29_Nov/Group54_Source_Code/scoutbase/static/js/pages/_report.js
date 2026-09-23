@@ -1,5 +1,5 @@
 // Scouting report editor (MongoDB document) shared by the player and scouting pages.
-import { api } from '../api.js';
+import { api, newIdempotencyKey } from '../api.js';
 import { h, modal, field, toast, typeahead } from '../ui.js';
 
 const RATING_KEYS = ['technique', 'pace', 'physicality', 'vision', 'decision_making', 'work_rate'];
@@ -40,6 +40,7 @@ export async function openReportEditor({ player = null, report = null, onSaved =
       h('div', { class: 'row' }, ratingInputs.map(([k, el]) => field(k.replace('_', ' '), el)))),
     draft ? h('div', { class: 'note' }, 'Pre-filled from the player\'s StatsBomb percentiles (MongoDB profile). Edit freely.') : null,
   ];
+  const key = newIdempotencyKey();                // saving twice creates the report once
   const close = modal(report ? 'Edit scouting report' : 'New scouting report', body, [
     { label: 'Cancel', onClick: () => {} },
     { label: report ? 'Save changes' : 'Save report', kind: 'primary', onClick: async () => {
@@ -51,9 +52,10 @@ export async function openReportEditor({ player = null, report = null, onSaved =
         tags: split(tags, ','), visibility: visibility.value,
         ratings: Object.fromEntries(ratingInputs.filter(([, el]) => el.value).map(([k, el]) => [k, Number(el.value)])),
       };
-      if (report) await api.patch(`/api/reports/${report._id}`, payload);
-      else await api.post('/api/reports', { player_id: chosen.player_id, ...payload });
-      toast(report ? 'Report updated (revision stored with $push/$slice)' : 'Report saved to MongoDB');
+      // editing sends the version it started from: if someone saved in between, the server answers 409
+      if (report) await api.patch(`/api/reports/${report._id}`, { ...payload, version: report.version });
+      else await api.post('/api/reports', { player_id: chosen.player_id, ...payload }, { idempotencyKey: key });
+      toast(report ? 'Report updated (previous values archived in the same atomic update)' : 'Report saved to MongoDB');
       onSaved();
     } },
   ]);

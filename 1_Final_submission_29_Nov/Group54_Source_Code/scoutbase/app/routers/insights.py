@@ -5,6 +5,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app import sync
 from app.db import mongo, pg
 from app.responses import ok
 from mongo import pipelines as P
@@ -108,9 +109,12 @@ def network_duel(player_id: int, depth: int = Query(2, ge=1, le=3)):
         names = {r["player_id"]: r for r in db.all("""
             SELECT player_id, name, position_group, market_value_eur FROM players WHERE player_id = ANY(%s)""",
             (first + [player_id],), label="names for the ego-network sample")}
+        sync_status = sync.status(db)
     edges = [{"a": player_id, "b": pid} for pid in first]
     return ok({
         "postgres": {"ms": round(sql_ms, 1), "reachable": len(sql_rows), "by_depth": by_depth_sql},
-        "mongodb": {"ms": round(mongo_ms, 1), "reachable": len(reach), "by_depth": by_depth_mongo},
+        # teammate_graph is a copy of teammate_links: the answers can differ while changes are pending
+        "mongodb": {"ms": round(mongo_ms, 1), "reachable": len(reach), "by_depth": by_depth_mongo,
+                    "copy_current": sync_status["current"]},
         "sample": {"nodes": list(names.values()), "edges": edges, "center": player_id},
     })

@@ -1,14 +1,21 @@
-"""Render the ER diagram (from the live PostgreSQL catalog) and the MongoDB document model.
+"""Render the ER diagrams (from the live PostgreSQL catalog) and the MongoDB document model.
 
     python docs/diagrams/make_diagrams.py        # needs Graphviz ("dot") and a built database
+    DOT=C:/path/to/dot.exe python docs/diagrams/make_diagrams.py   # a dot that is not on PATH
 
-Outputs (next to this file): er_full.svg/.png, er_core.svg/.png, mongo_model.svg/.png
-The ER diagram is generated from pg_catalog, so it always matches the real schema.
+Outputs (next to this file), each as .dot, .svg and .png:
+  er_full            every table (the appendix's full schema)
+  er_area_<n>        one focused diagram per subject area: its tables in full, plus the tables
+                     they reference from other areas (keys only) - readable at page size
+  er_core, er_core_compact   the core entities (report body)
+  mongo_model        the MongoDB document model
+The ER diagrams are generated from pg_catalog, so they always match the real schema.
 Notation: crow's foot. A bar = exactly one, a circle = zero, a crow = many.
 """
 from __future__ import annotations
 
 import html
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +27,9 @@ import psycopg  # noqa: E402
 
 from app.config import settings  # noqa: E402
 
-FONT = "Carlito"          # metric twin of Calibri, matches the report
+# Calibri as in the report; Carlito is its metric twin on Linux
+FONT = os.environ.get("DIAGRAM_FONT") or ("Calibri" if sys.platform == "win32" else "Carlito")
+DOT = os.environ.get("DOT", "dot")
 INK, INK2, MUTED, LINE = "#1d1d1b", "#52514e", "#8a8984", "#9d9c96"
 GROUPS = {   # name: (header colour, tint, tables)
     "Reference data": ("#dbe7f7", "#f4f8fd", ["countries", "competitions", "clubs", "club_affiliations",
@@ -30,7 +39,8 @@ GROUPS = {   # name: (header colour, tint, tables)
         "player_season_stats", "injuries", "national_team_careers", "teammate_links"]),
     "Squad builder": ("#dcefdc", "#f4faf4", ["formations", "slot_roles", "position_fit", "formation_slots",
                                              "formation_links", "squads", "squad_players"]),
-    "Users, audit and settings": ("#ece4f5", "#f8f5fb", ["app_users", "watchlist", "audit_log", "app_settings"]),
+    "Users, audit and synchronisation": ("#ece4f5", "#f8f5fb", ["app_users", "watchlist", "audit_log", "app_settings",
+                                                                 "idempotency_keys", "sync_outbox"]),
     "Links to MongoDB (StatsBomb ids)": ("#f3ecd2", "#fbf8ee", ["sb_player_links", "sb_team_links"]),
 }
 CORE = ["countries", "competitions", "clubs", "players", "player_citizenships", "market_valuations", "transfers",
@@ -105,7 +115,9 @@ def table_label(name, columns, fk_cols, header, tint, limit, note=""):
             + "".join(rows) + "</TABLE>>")
 
 
-def er_dot(cols, fks, partitions, tables, limit, title, fontsize=11, show_legend=True, rankdir='TB'):
+def er_dot(cols, fks, partitions, tables, limit, title, fontsize=11, show_legend=True, rankdir='TB', context=()):
+    """`context`: tables from other subject areas drawn with their key columns only, so a
+    focused diagram still shows what its tables refer to."""
     fk_cols = {}
     for fk in fks:
         fk_cols.setdefault(fk["child"], set()).update(fk["cols"])
@@ -121,7 +133,8 @@ def er_dot(cols, fks, partitions, tables, limit, title, fontsize=11, show_legend
         for t in members:
             if t in tables:
                 note = f"(partitioned by date into {partitions})" if t == "market_valuations" else ""
-                out.append(f'"{t}" [label={table_label(t, cols[t], fk_cols.get(t, set()), header, tint, limit, note)}];')
+                keys_only = t in context
+                out.append(f'"{t}" [label={table_label(t, cols[t], fk_cols.get(t, set()), header, tint, 1 if keys_only else limit, note)}];')
     for fk in fks:
         if fk["child"] not in tables or fk["parent"] not in tables:
             continue
@@ -179,25 +192,27 @@ MONGO = [
         (0, "totals, per90", "{ same 30 metrics }"), (0, "by_competition", "array of { competition, xg, … }"),
         (0, "pct", "{ metric: percentile 0-100 }"), (0, "vector, vector_features", "array<double> (z-scores), [ string ]"),
         (0, "style", "[ 'Ball progressor', … ]")], "derived"),
-    ("player_docs", "33,590 docs · denormalised from PostgreSQL", [
+    ("player_docs", "33,590 docs · kept in step with PostgreSQL", [
         (0, "_id", "int (= players.player_id)"), (0, "name, search", "string, accent-free text (indexed)"),
         (0, "dob, position, group", "date, string, string"),
         (0, "foot, height", "string, int"), (0, "club", "{ id, name, league }"), (0, "nationalities", "[ string ]"),
         (0, "market", "{ current, peak, history }"), (1, "history", "array of { d, v } (embedded)"),
         (0, "transfers", "array of { date, kind, from, to, fee, value }"),
-        (0, "injuries", "array of { injury, from, to, days }")], "derived"),
+        (0, "injuries", "array of { injury, from, to, days }"), (0, "synced_at", "date (last outbox sync)")], "derived"),
     ("teammate_graph", "81,634 docs · adjacency lists", [
-        (0, "_id", "int (players.player_id)"), (0, "name", "string"), (0, "mates", "[ int ] → teammate_graph._id")],
-     "derived"),
+        (0, "_id", "int (players.player_id)"), (0, "name", "string"), (0, "mates", "[ int ] → teammate_graph._id"),
+        (0, "synced_at", "date")], "derived"),
     ("scouting_reports", "user documents · validated · text index", [
-        (0, "_id", "ObjectId"), (0, "player", "{ tm_id, sb_id, name, position } snapshot"),
+        (0, "_id", "ObjectId"), (0, "player", "{ tm_id, sb_id, name, position, deleted_at? }"),
         (0, "author", "{ user_id, username }"), (0, "overall, potential", "int 1-10"),
         (0, "verdict", "'Sign' | 'Monitor' | 'Pass'"), (0, "summary, strengths, weaknesses", "string, [ string ]"),
         (0, "tags", "[ string ] (multikey index)"), (0, "ratings", "{ any_key: 1-10 } (flexible)"),
         (0, "matches_watched", "array of { match_id, note, rating }"), (0, "visibility, source", "enum, enum"),
-        (0, "revisions", "array, max 20 ($push + $slice)"), (0, "created_at, updated_at", "date")], "app"),
-    ("activity_feed", "capped: 2 MB / 5,000 docs", [
-        (0, "ts", "date"), (0, "user, action", "string"), (0, "details", "object (any shape)")], "app"),
+        (0, "version, revisions", "int, array max 20 (one update pipeline)"), (0, "idempotency", "{ key, hash } (unique per author)"),
+        (0, "created_at, updated_at", "date")], "app"),
+    ("activity_feed", "capped: 2 MB / 5,000 docs · validated", [
+        (0, "ts", "date"), (0, "user, action", "string"), (0, "audience", "'public' | 'private'"),
+        (0, "details", "object (any shape)")], "app"),
     ("benchmark_runs", "live benchmark history", [
         (0, "ts, user, workload", "date, string, string"), (0, "postgres, mongodb", "{ median_ms, p95_ms, … }"),
         (0, "winner, speedup", "string, double")], "app"),
@@ -229,13 +244,13 @@ def mongo_dot():
         out.append("}")
     out.append(f'pg [label=<<TABLE BORDER="1" COLOR="#2a78d6" CELLBORDER="0" CELLPADDING="6" BGCOLOR="#eef4fc">'
                f'<TR><TD><B>PostgreSQL</B></TD></TR><TR><TD>players · clubs · transfers<BR/>market_valuations · '
-               f'sb_player_links</TD></TR></TABLE>>];')
+               f'sb_player_links<BR/>sync_outbox → sync worker</TD></TR></TABLE>>];')
     edges = [
         ("events", "matches", "match_id (reference)", "solid"),
         ("events", "player_match_stats", "$group → $out\n+ $lookup (xA)", "bold"),
         ("player_match_stats", "player_profiles", "$group, per-90,\npercentiles", "bold"),
-        ("pg", "player_docs", "json_build_object\n(denormalised copy)", "dashed"),
-        ("pg", "teammate_graph", "teammate_links →\nadjacency lists", "dashed"),
+        ("pg", "player_docs", "outbox sync\n(json_build_object)", "dashed"),
+        ("pg", "teammate_graph", "outbox sync\n(teammate_links)", "dashed"),
         ("teammate_graph", "teammate_graph", "$graphLookup", "solid"),
         ("scouting_reports", "pg", "player.tm_id", "dashed"),
         ("events", "pg", "player.tm_id (entity resolution)", "dashed"),
@@ -248,9 +263,9 @@ def mongo_dot():
 
 
 def render(dot_src: str, stem: str) -> None:
-    (HERE / f"{stem}.dot").write_text(dot_src)
+    (HERE / f"{stem}.dot").write_text(dot_src, encoding="utf-8")
     for fmt, extra in (("svg", []), ("png", ["-Gdpi=170"])):
-        subprocess.run(["dot", f"-T{fmt}", *extra, "-o", str(HERE / f"{stem}.{fmt}"), str(HERE / f"{stem}.dot")],
+        subprocess.run([DOT, f"-T{fmt}", *extra, "-o", str(HERE / f"{stem}.{fmt}"), str(HERE / f"{stem}.dot")],
                        check=True)
     print("wrote", stem)
 
@@ -264,6 +279,13 @@ def main() -> int:
         print("tables not placed in a group:", missing)
     render(er_dot(cols, fks, partitions, set(all_tables), limit=9,
                   title=f"Scoutbase relational schema - {len(all_tables)} tables, {len(fks)} foreign keys"), "er_full")
+    # one readable diagram per subject area: its own tables in full, plus the tables they
+    # reference from other areas with their keys only
+    for n, (group, (_h, _t, members)) in enumerate(GROUPS.items(), start=1):
+        own = {t for t in members if t in cols}
+        parents = {fk["parent"] for fk in fks if fk["child"] in own} - own
+        render(er_dot(cols, fks, partitions, own | parents, limit=12, title=f"{n}. {group}",
+                      show_legend=False, context=parents), f"er_area_{n}")
     render(er_dot(cols, fks, partitions, set(CORE), limit=7, title="Scoutbase relational schema - core entities"),
            "er_core")
     # compact variant for the report body: key columns only, larger type, legend in the caption

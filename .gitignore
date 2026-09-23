@@ -5,3 +5,6 @@
 __pycache__/
 *.pyc
 .venv/
+
+# Local configuration (copy .env.example to .env); the submission ships only the template
+.env

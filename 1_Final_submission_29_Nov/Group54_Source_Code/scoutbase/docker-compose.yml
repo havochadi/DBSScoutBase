@@ -41,7 +41,9 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: rootpw
     command: ["--wiredTigerCacheSizeGB", "1"]
     ports:
-      - "27018:27017"
+      # host port 27017 unless MONGO_PORT is set in .env (e.g. another MongoDB already uses 27017;
+      # then change the port in the MONGO_*_URI settings too)
+      - "${MONGO_PORT:-27017}:27017"
     volumes:
       - mongodata:/data/db
     healthcheck:

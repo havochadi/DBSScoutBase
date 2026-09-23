@@ -13,6 +13,10 @@ Collections
   teammate_graph      adjacency lists for $graphLookup
   scouting_reports    user-generated, flexible documents ($jsonSchema validated)
   activity_feed       capped collection (fixed-size FIFO log)
+  sync_state          bookkeeping of the PostgreSQL -> MongoDB synchronisation (app/sync.py)
+
+player_docs and teammate_graph are kept in step with PostgreSQL afterwards by app/sync.py;
+`--reset` is only for rebuilding from scratch - it also deletes user-written reports.
 """
 from __future__ import annotations
 
@@ -31,8 +35,10 @@ from pymongo import InsertOne, MongoClient, UpdateOne
 from pymongo.errors import OperationFailure
 
 from app.config import ROOT, settings
+from mongo import derived
 from mongo import pipelines as P
-from mongo.schema import CAPPED, EVENT_VALIDATOR, INDEXES, MATCH_VALIDATOR, REPORT_VALIDATOR
+from mongo.schema import (INDEXES, SYNC_ROLE, SYNC_WRITES, WEB_ROLE, WEB_WRITES, apply_validators,
+                          role_privileges)
 
 DATA = ROOT / "data" / "processed" / "mongo"
 
@@ -74,18 +80,14 @@ def step(label: str, t: float) -> float:
 
 
 def create_collections(db) -> None:
+    apply_validators(db)
     existing = set(db.list_collection_names())
-    for name, validator in (("events", EVENT_VALIDATOR), ("matches", MATCH_VALIDATOR),
-                            ("scouting_reports", REPORT_VALIDATOR)):
-        if name not in existing:
-            db.create_collection(name, validator=validator, validationLevel="strict", validationAction="error")
-    for name, opts in CAPPED.items():
-        if name not in existing:
-            db.create_collection(name, capped=True, **opts)
-    # written by the web app's least-privilege user, which may insert but not create collections
+    # written by least-privilege accounts, which may insert but not create collections
     if "benchmark_runs" not in existing:
         db.create_collection("benchmark_runs")
         db.benchmark_runs.create_index([("workload", 1), ("ts", -1)], name="workload_ts")
+    if "sync_state" not in existing:
+        db.create_collection("sync_state")
 
 
 def load_matches_events(db, sb_map: dict[str, int]) -> tuple[int, int]:
@@ -256,47 +258,10 @@ def build_profiles(db) -> int:
 
 def build_player_docs(db, conn) -> int:
     """Denormalise PostgreSQL rows into one document per player using SQL/JSON functions."""
-    cur = conn.execute("""
-        SELECT json_build_object(
-            '_id', p.player_id, 'name', p.name, 'search', p.search_text, 'dob', p.date_of_birth, 'position', p.position,
-            'group', p.position_group, 'foot', p.foot, 'height', p.height_cm,
-            'club', json_build_object('id', c.club_id, 'name', c.name, 'league', c.league_id),
-            'nationalities', (SELECT json_agg(co.name ORDER BY pc.is_primary DESC)
-                              FROM player_citizenships pc JOIN countries co USING (country_id)
-                              WHERE pc.player_id = p.player_id),
-            'market', json_build_object(
-                'current', p.market_value_eur, 'peak', p.peak_value_eur,
-                'history', (SELECT json_agg(json_build_object('d', v.valuation_date, 'v', v.value_eur)
-                                            ORDER BY v.valuation_date)
-                            FROM market_valuations v WHERE v.player_id = p.player_id)),
-            'transfers', (SELECT json_agg(json_build_object('date', t.transfer_date, 'kind', t.kind,
-                                    'from', json_build_object('id', t.from_club_id, 'name', fc.name),
-                                    'to', json_build_object('id', t.to_club_id, 'name', tc.name),
-                                    'fee', t.fee_eur, 'value', t.market_value_eur) ORDER BY t.transfer_date)
-                          FROM transfers t JOIN clubs fc ON fc.club_id = t.from_club_id
-                          JOIN clubs tc ON tc.club_id = t.to_club_id WHERE t.player_id = p.player_id),
-            'injuries', (SELECT json_agg(json_build_object('injury', i.injury, 'from', i.from_date,
-                                    'to', i.end_date, 'days', i.days_missed) ORDER BY i.from_date)
-                         FROM injuries i WHERE i.player_id = p.player_id))
-        FROM players p LEFT JOIN clubs c ON c.club_id = p.current_club_id
-        WHERE p.market_value_eur > 0""")
-
-    def to_dt(s):
-        return datetime.fromisoformat(s).replace(tzinfo=timezone.utc) if s else None
-
+    now = datetime.now(timezone.utc)
     n, batch = 0, []
-    for (doc,) in cur:
-        doc["dob"] = to_dt(doc["dob"])
-        for h in doc["market"]["history"] or []:
-            h["d"] = to_dt(h["d"])
-        doc["market"]["history"] = doc["market"]["history"] or []
-        doc["transfers"] = doc["transfers"] or []
-        for t in doc["transfers"]:
-            t["date"] = to_dt(t["date"])
-        doc["injuries"] = doc["injuries"] or []
-        for i in doc["injuries"]:
-            i["from"], i["to"] = to_dt(i["from"]), to_dt(i["to"])
-        batch.append(doc)
+    for (raw,) in conn.execute(derived.PLAYER_DOC_SQL):
+        batch.append({**derived.player_doc(raw), "synced_at": now})
         if len(batch) == 5000:
             db.player_docs.insert_many(batch, ordered=False)
             n += len(batch)
@@ -308,15 +273,10 @@ def build_player_docs(db, conn) -> int:
 
 
 def build_teammate_graph(db, conn) -> int:
-    cur = conn.execute("""
-        SELECT e.a, p.name, array_agg(DISTINCT e.b)
-        FROM (SELECT player_id AS a, teammate_id AS b FROM teammate_links
-              UNION ALL SELECT teammate_id, player_id FROM teammate_links) e
-        JOIN players p ON p.player_id = e.a
-        GROUP BY e.a, p.name""")
+    now = datetime.now(timezone.utc)
     batch, n = [], 0
-    for pid, name, mates in cur:
-        batch.append({"_id": pid, "name": name, "mates": mates})
+    for pid, name, mates in conn.execute(derived.GRAPH_SQL):
+        batch.append({**derived.graph_doc(pid, name, mates), "synced_at": now})
         if len(batch) == 10000:
             db.teammate_graph.insert_many(batch, ordered=False)
             n += len(batch)
@@ -358,31 +318,35 @@ def seed_reports(db, conn) -> int:
                         "vision": max(1, min(10, round(2 + 8 * pct.get("key_passes", pct.get("progressive_passes", 0.5))))),
                         "work_rate": max(1, min(10, round(2 + 8 * pct.get("pressures", pct.get("recoveries", 0.5)))))},
             "matches_watched": [], "visibility": "team", "source": "auto-draft",
-            "revisions": [], "created_at": now, "updated_at": now,
+            "version": 1, "revisions": [], "created_at": now, "updated_at": now,
         })
     if docs:
         db.scouting_reports.insert_many(docs)
     return len(docs)
 
 
-def ensure_app_user(client, db_name: str) -> str:
-    """Least-privilege MongoDB account for the API: CRUD only, no drops/admin."""
+def ensure_accounts(client, db_name: str) -> str:
+    """Least-privilege MongoDB accounts (privileges defined in mongo/schema.py):
+    the web API reads everything and writes only user content; the sync worker alone
+    writes the collections derived from PostgreSQL and the StatsBomb import."""
     s = settings()
     db = client[db_name]
-    role = "scoutbase_rw"
     try:
-        if not db.command("rolesInfo", role)["roles"]:
-            db.command("createRole", role, privileges=[
-                {"resource": {"db": db_name, "collection": ""},
-                 "actions": ["find", "insert", "update", "remove", "collStats", "dbStats", "listCollections",
-                             "listIndexes"]},
-                {"resource": {"db": db_name, "collection": "bench_writes"},
-                 "actions": ["find", "insert", "update", "remove", "createCollection", "dropCollection",
-                             "createIndex"]},
-            ], roles=[])
-        if not db.command("usersInfo", s.mongo_app_user)["users"]:
-            db.command("createUser", s.mongo_app_user, pwd=s.mongo_app_password, roles=[role])
-        return "created/verified role scoutbase_rw + user " + s.mongo_app_user
+        for role, writes in ((WEB_ROLE, WEB_WRITES), (SYNC_ROLE, SYNC_WRITES)):
+            privileges = role_privileges(db_name, writes)
+            if db.command("rolesInfo", role)["roles"]:
+                db.command("updateRole", role, privileges=privileges, roles=[])
+            else:
+                db.command("createRole", role, privileges=privileges, roles=[])
+        for user, pwd, role in ((s.mongo_app_user, s.mongo_app_password, WEB_ROLE),
+                                (s.mongo_sync_user, s.mongo_sync_password, SYNC_ROLE)):
+            if db.command("usersInfo", user)["users"]:
+                db.command("updateUser", user, pwd=pwd, roles=[role])
+            else:
+                db.command("createUser", user, pwd=pwd, roles=[role])
+        if db.command("rolesInfo", "scoutbase_rw")["roles"]:      # read-write role of earlier versions
+            db.command("dropRole", "scoutbase_rw")
+        return f"roles {WEB_ROLE} + {SYNC_ROLE}; users {s.mongo_app_user} + {s.mongo_sync_user}"
     except OperationFailure as exc:  # e.g. connected without userAdmin rights
         return f"skipped ({exc.code}: {exc.details.get('errmsg', '')[:60]})"
 
@@ -422,8 +386,8 @@ def main(argv=None) -> int:
         n = seed_reports(db, conn)
         t = step(f"scouting_reports ({n}) auto-drafts", t)
     db.activity_feed.insert_one({"ts": datetime.now(timezone.utc), "user": "system", "action": "database-loaded",
-                                 "details": {"events": ne, "matches": nm}})
-    print(f"   app user: {ensure_app_user(client, s.mongo_db)}")
+                                 "audience": "public", "details": {"events": ne, "matches": nm}})
+    print(f"   accounts: {ensure_accounts(client, s.mongo_db)}")
     stats = db.command("dbStats")
     print(f"[mongo] done in {time.perf_counter() - t0:.1f}s; data {stats['dataSize'] / 1e6:.0f} MB, "
           f"storage {stats['storageSize'] / 1e6:.0f} MB, indexes {stats['indexSize'] / 1e6:.0f} MB")

@@ -6,14 +6,24 @@
 
 Outputs benchmarks/results/latest.json and benchmarks/results/*.png.
 Methodology (see final report section 6):
-  * identical data in both engines (823,553 StatsBomb events; 33,590 player profiles)
-  * equal memory budgets (PostgreSQL shared_buffers = MongoDB WiredTiger cache) and a
-    cache warm-up pass on both engines before any timing
-  * identical, seeded random parameters for both engines; 3 warm-up runs discarded
+  * identical data in both engines (823,553 StatsBomb events; 33,590 player profiles); every
+    workload returns the same canonical result on both (tests/test_consistency.py)
+  * equal CONFIGURED cache sizes (PostgreSQL shared_buffers = MongoDB WiredTiger cache) and a
+    cache warm-up pass on both engines before any timing. Configured caches are not total
+    memory: both engines also use the operating system's file cache, so the memory each one
+    actually used is measured and recorded next to the configuration ("memory")
+  * identical, seeded random parameters for both engines; 3 warm-up runs discarded; the two
+    engines are interleaved per parameter in random order (latency) and alternate which goes
+    first between runs (throughput)
   * client-side timing includes fetching every row/document into Python
   * latency = median and p95 over N runs; throughput = 8 closed-loop client processes
   * index ablation: planner forced to sequential scans (PostgreSQL enable_* = off)
     vs MongoDB hint({$natural: 1}) on the same queries
+  * the player-profile workload compares live relational assembly with a precomputed
+    document; what that document costs to build, store and refresh is measured too
+    ("modelling_costs")
+  * the exact server versions, settings, client drivers and machine are recorded
+    ("environment"): results are only claimed for that configuration
 """
 from __future__ import annotations
 
@@ -23,35 +33,135 @@ import os
 import platform
 import random
 import statistics
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg
+import pymongo
 from pymongo import MongoClient
 
 from app.config import ROOT, settings
 from benchmarks import workloads as W
+from mongo import derived
 
 OUT = ROOT / "benchmarks" / "results"
 PG_COLOR, MONGO_COLOR = "#2a78d6", "#eb6834"          # validated categorical slots 1 and 2 (light surface)
 INK, INK2, MUTED, GRID, BASE, SURFACE = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7", "#fcfcfb"
+PG_SETTINGS = ("shared_buffers", "effective_cache_size", "work_mem", "maintenance_work_mem",
+               "max_parallel_workers_per_gather", "jit", "synchronous_commit")
+
+
+def _host_ram_gb() -> float | None:
+    try:
+        return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9, 1)
+    except (ValueError, OSError, AttributeError):          # not POSIX
+        pass
+    if sys.platform == "win32":
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                        ("avail", ctypes.c_ulonglong), ("page_total", ctypes.c_ulonglong),
+                        ("page_avail", ctypes.c_ulonglong), ("virtual_total", ctypes.c_ulonglong),
+                        ("virtual_avail", ctypes.c_ulonglong), ("extended", ctypes.c_ulonglong)]
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(MemoryStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return round(status.total / 1e9, 1)
+    return None
+
+
+def _docker(*args: str) -> str | None:
+    """Output of a docker CLI command, or None when the databases do not run in Docker."""
+    try:
+        out = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=30)
+        return out.stdout.strip() if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def environment(pg_conn, mdb) -> dict:
-    mem = None
-    try:
-        mem = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9, 1)
-    except (ValueError, OSError, AttributeError):
-        pass
-    return {
+    status = mdb.command("serverStatus")
+    env = {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "python": platform.python_version(), "os": platform.platform(), "cpus": os.cpu_count(), "ram_gb": mem,
+        "python": platform.python_version(), "os": platform.platform(), "cpus": os.cpu_count(),
+        "ram_gb": _host_ram_gb(),
+        "drivers": {"psycopg": psycopg.__version__, "pymongo": pymongo.version},
         "postgres": pg_conn.execute("SHOW server_version").fetchone()[0],
         "mongodb": mdb.client.server_info()["version"],
         "pg_shared_buffers": pg_conn.execute("SHOW shared_buffers").fetchone()[0],
+        "postgres_settings": {k: pg_conn.execute(f"SHOW {k}").fetchone()[0] for k in PG_SETTINGS},
+        "mongodb_settings": {"storage_engine": status["storageEngine"]["name"],
+                             "wiredtiger_cache_gb": round(status["wiredTiger"]["cache"]["maximum bytes configured"]
+                                                          / 2**30, 2)},
     }
+    info = _docker("info", "--format", "{{.ServerVersion}}|{{.NCPU}}|{{.MemTotal}}|{{.OperatingSystem}}")
+    if info:
+        version, ncpu, mem, system = info.split("|", 3)
+        images = _docker("inspect", "--format", "{{.Name}}={{.Config.Image}}", "scoutbase-postgres", "scoutbase-mongo")
+        env["docker"] = {"engine": version, "cpus": int(ncpu), "memory_gb": round(int(mem) / 1e9, 1), "os": system,
+                         "images": dict(line.lstrip("/").split("=", 1) for line in (images or "").splitlines())}
+    return env
+
+
+def memory_usage(pg_conn, mdb) -> dict:
+    """What the engines actually hold in memory after the run - not what was configured."""
+    status = mdb.command("serverStatus")
+    out = {"mongodb": {"resident_mb": status["mem"]["resident"],
+                       "wiredtiger_cache_used_mb": round(status["wiredTiger"]["cache"]["bytes currently in the cache"]
+                                                         / 1e6)}}
+    try:
+        pg_conn.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache")
+        used = pg_conn.execute("SELECT count(relfilenode) * current_setting('block_size')::bigint "
+                               "FROM pg_buffercache").fetchone()[0]
+        out["postgres"] = {"shared_buffers_used_mb": round(used / 1e6)}
+    except psycopg.Error:
+        out["postgres"] = {}
+    # container totals include each engine's share of the file cache it reads through
+    stats = _docker("stats", "--no-stream", "--format", "{{.Name}}|{{.MemUsage}}")
+    for line in (stats or "").splitlines():
+        name, usage = line.split("|", 1)
+        engine = {"scoutbase-postgres": "postgres", "scoutbase-mongo": "mongodb"}.get(name)
+        if engine:
+            out[engine]["container_memory"] = usage.split("/")[0].strip()
+    return out
+
+
+def modelling_costs(pg_conn, mdb, ctx) -> dict:
+    """The profile workload reads a document precomputed from PostgreSQL. Its speed is bought
+    with preprocessing, storage and the need to refresh it after every change - measured here
+    by building the whole collection again into a scratch collection."""
+    scratch = mdb.bench_player_docs
+    scratch.drop()
+    t, n, batch = time.perf_counter(), 0, []
+    for (raw,) in pg_conn.execute(derived.PLAYER_DOC_SQL):
+        batch.append(derived.player_doc(raw))
+        if len(batch) == 5000:
+            scratch.insert_many(batch, ordered=False)
+            n, batch = n + len(batch), []
+    if batch:
+        scratch.insert_many(batch, ordered=False)
+        n += len(batch)
+    build_s = time.perf_counter() - t
+    refresh = []
+    for pid in ctx.player_ids[:200]:                     # one player's refresh after a change
+        t = time.perf_counter()
+        raw = pg_conn.execute(derived.PLAYER_DOC_ONE_SQL, (pid,)).fetchone()[0]
+        scratch.replace_one({"_id": pid}, derived.player_doc(raw), upsert=True)
+        refresh.append((time.perf_counter() - t) * 1000)
+    scratch.drop()
+    live = mdb.command("collStats", "player_docs")
+    sources = pg_conn.execute("""SELECT sum(pg_total_relation_size(c))::bigint FROM unnest(ARRAY[
+        'players', 'clubs', 'countries', 'player_citizenships', 'market_valuations', 'transfers', 'injuries'
+        ]::regclass[]) AS c""").fetchone()[0]
+    return {"player_docs": {"documents": n, "full_build_seconds": round(build_s, 1),
+                            "data_mb": round(live["size"] / 1e6, 1), "storage_mb": round(live["storageSize"] / 1e6, 1),
+                            "index_mb": round(live["totalIndexSize"] / 1e6, 1),
+                            "refresh_one_player": W.summarise(refresh)},
+            "relational_sources_mb": round(sources / 1e6, 1)}
 
 
 def warm_caches(pg_conn, mdb) -> dict:
@@ -199,13 +309,13 @@ def chart_grouped(labels: list[str], pg: list[float], mg: list[float], xlabel: s
     plt.close(fig)
 
 
-def chart_latency(results: dict, path: Path):
+def chart_latency(results: dict, path: Path, env: dict):
     keys = [k for k in results if k in W.BY_KEY]
     chart_grouped([W.BY_KEY[k].title for k in keys],
                   [results[k]["postgres"]["median_ms"] for k in keys],
                   [results[k]["mongodb"]["median_ms"] for k in keys],
                   "Median latency per operation (ms, log scale) - lower is faster", path, log=True,
-                  pg_label="PostgreSQL 16")
+                  pg_label=f"PostgreSQL {env['postgres'].split()[0]}", mg_label=f"MongoDB {env['mongodb']}")
 
 
 def chart_pairs(title_x: str, rows: list[tuple[str, float, str]], path: Path, fmt="{:,.0f}"):
@@ -271,7 +381,7 @@ def chart_speedup(results: dict, path: Path):
 
 
 def render_charts(res: dict) -> None:
-    chart_latency(res["reads"], OUT / "latency.png")
+    chart_latency(res["reads"], OUT / "latency.png", res["environment"])
     chart_speedup(res["reads"], OUT / "speedup.png")
     tp = res["throughput"]
     clients = next(iter(tp.values()))["postgres"].get("clients", 8)
@@ -308,10 +418,11 @@ def measure_once(pg_conn, mdb, ctx, s, quick: bool, run_no: int) -> dict:
         res["reads"][w.key] = r
         print(f"   {w.title:<36s} PG {r['postgres']['median_ms']:9.2f} ms   Mongo {r['mongodb']['median_ms']:9.2f} ms"
               f"   -> {r['winner']} x{r['speedup']}")
-    print(f"[bench] run {run_no}: throughput (8 client processes)")
+    order = ("postgres", "mongodb") if run_no % 2 else ("mongodb", "postgres")   # alternate who goes first
+    print(f"[bench] run {run_no}: throughput (8 client processes, {order[0]} first)")
     for key in ("profile_read", "zone_shots", "pass_network", "graph_2hop"):
         t = W.run_throughput(W.BY_KEY[key], s.pg_admin_db_dsn, s.mongo_admin_uri, s.mongo_db, ctx,
-                             clients=8, seconds=2.0 if quick else 5.0)
+                             clients=8, seconds=2.0 if quick else 5.0, order=order)
         res["throughput"][key] = t
         print(f"   {key:<16s} PG {t['postgres']['ops_per_sec']:8.1f} ops/s   Mongo {t['mongodb']['ops_per_sec']:8.1f} ops/s")
     print(f"[bench] run {run_no}: writes")
@@ -408,6 +519,11 @@ def main(argv=None) -> int:
               f" | Mongo {v['mongodb_indexed']['median_ms']:.2f} -> {v['mongodb_full_scan']['median_ms']:.2f} ms")
     res["storage"] = W.storage(pg_conn, mdb)
     res["plans"] = explain_plans(pg_conn, mdb)
+    print("[bench] modelling costs of the precomputed player documents ...")
+    res["modelling_costs"] = modelling_costs(pg_conn, mdb, ctx)
+    res["memory"] = memory_usage(pg_conn, mdb)
+    print(f"   {json.dumps(res['modelling_costs']['player_docs'], default=str)[:200]}")
+    print(f"   memory actually used: {json.dumps(res['memory'])}")
     (OUT / "latest.json").write_text(json.dumps(res, indent=1, default=str))
     render_charts(res)
     if args.repeat > 1:

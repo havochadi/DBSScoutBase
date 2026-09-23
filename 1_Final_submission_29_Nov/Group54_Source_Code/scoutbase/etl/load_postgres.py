@@ -112,6 +112,36 @@ def build_spells(conn: psycopg.Connection) -> int:
     return conn.execute("SELECT count(*) FROM player_club_spells").fetchone()[0]
 
 
+def reconcile_spells(conn: psycopg.Connection) -> tuple[int, int]:
+    """Apply v_club_reconciliation's source-precedence rules to the derived spells.
+
+    The transfer history dates each spell; the profile snapshot is authoritative for where a
+    player is now. A spell is inferred from the profile only when its joined date lies between
+    the last recorded move and the snapshot; statuses (retired, without club) and conflicts the
+    data cannot resolve are flagged end_uncertain instead of guessed.
+    Returns (spells inferred, open spells flagged)."""
+    conn.execute("CREATE TEMP TABLE recon AS "
+                 "SELECT player_id, profile_club_id, joined_on, category FROM v_club_reconciliation")
+    closed = [r[0] for r in conn.execute("""
+        UPDATE player_club_spells s SET during = daterange(lower(s.during), r.joined_on, '[)')
+        FROM recon r
+        WHERE r.category = 'unrecorded move (dated by profile)'
+          AND s.player_id = r.player_id AND upper_inf(s.during) AND lower(s.during) < r.joined_on
+        RETURNING s.player_id""")]
+    inferred = conn.execute("""
+        INSERT INTO player_club_spells (player_id, club_id, during, via_kind, source)
+        SELECT player_id, profile_club_id, daterange(joined_on, NULL, '[)'), 'Transfer', 'profile'
+        FROM recon WHERE category = 'unrecorded move (dated by profile)' AND player_id = ANY(%s)""",
+                            (closed,)).rowcount
+    flagged = conn.execute("""
+        UPDATE player_club_spells s SET end_uncertain = TRUE
+        FROM recon r
+        WHERE r.category IN ('retired', 'without club or unknown', 'unresolved conflict')
+          AND s.player_id = r.player_id AND upper_inf(s.during)""").rowcount
+    conn.execute("DROP TABLE recon")
+    return inferred, flagged
+
+
 def seed_demo_users(conn: psycopg.Connection) -> None:
     s = settings()
     conn.execute("SELECT set_config('app.role', 'system', false)")
@@ -164,8 +194,17 @@ def main(argv=None) -> int:
 
         for label, fname in (("foreign keys (bulk validation)", "03_foreign_keys.sql"),
                              ("secondary indexes", "04_indexes.sql"),
-                             ("views + materialised views", "05_views.sql"),
-                             ("functions + triggers", "06_functions_triggers.sql"),
+                             ("views + materialised views", "05_views.sql")):
+            t = time.perf_counter()
+            run_sql_file(conn, fname)
+            tm.step(label, t)
+
+        # before 06 creates the audit/outbox triggers: this is part of the load, not a change
+        t = time.perf_counter()
+        inferred, flagged = reconcile_spells(conn)
+        tm.step(f"reconcile club history ({inferred} inferred, {flagged:,} flagged)", t)
+
+        for label, fname in (("functions + triggers", "06_functions_triggers.sql"),
                              ("app seed data (formations ...)", "07_seed_app.sql"),
                              ("bench schema", "08_bench.sql"),
                              ("security: grants + RLS", "09_security.sql")):

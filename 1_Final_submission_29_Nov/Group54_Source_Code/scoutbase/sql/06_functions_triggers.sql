@@ -86,6 +86,41 @@ DROP TRIGGER IF EXISTS t_valuation_sync ON market_valuations;
 CREATE TRIGGER t_valuation_sync AFTER INSERT OR UPDATE OR DELETE ON market_valuations
     FOR EACH ROW EXECUTE FUNCTION trg_valuation_sync();
 
+-- ------------------------------------ transactional outbox (PostgreSQL -> MongoDB)
+-- MongoDB keeps derived copies of these tables (player_docs, teammate_graph) and tm_id
+-- references to players. Any change enqueues the affected player(s) in the SAME
+-- transaction; app/sync.py rebuilds their documents from the committed state. One row
+-- per changed row (a cascade can queue a player many times): the worker de-duplicates.
+-- TG_ARGV names the column(s) holding player ids.
+CREATE OR REPLACE FUNCTION trg_outbox_player() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_col text;
+    v_new jsonb := CASE WHEN TG_OP <> 'DELETE' THEN to_jsonb(NEW) END;
+    v_old jsonb := CASE WHEN TG_OP <> 'INSERT' THEN to_jsonb(OLD) END;
+BEGIN
+    FOREACH v_col IN ARRAY TG_ARGV LOOP
+        INSERT INTO sync_outbox (topic, entity_id)
+        SELECT DISTINCT 'player'::text, id::integer
+        FROM unnest(ARRAY[v_new ->> v_col, v_old ->> v_col]) AS id
+        WHERE id IS NOT NULL;
+    END LOOP;
+    RETURN NULL;
+END $$;
+
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['players', 'player_citizenships', 'market_valuations', 'transfers', 'injuries'] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS t_outbox ON %I', t);
+        EXECUTE format('CREATE TRIGGER t_outbox AFTER INSERT OR UPDATE OR DELETE ON %I '
+                       'FOR EACH ROW EXECUTE FUNCTION trg_outbox_player(''player_id'')', t);
+    END LOOP;
+END $$;
+DROP TRIGGER IF EXISTS t_outbox ON teammate_links;
+CREATE TRIGGER t_outbox AFTER INSERT OR UPDATE OR DELETE ON teammate_links
+    FOR EACH ROW EXECUTE FUNCTION trg_outbox_player('player_id', 'teammate_id');
+
 -- ============================================================================
 -- SQUAD BUILDER RULES (non-standard integrity constraints enforced by triggers)
 -- ============================================================================
@@ -97,43 +132,56 @@ LANGUAGE sql STABLE AS $$
     WHERE p.player_id = p_player_id
 $$;
 
+-- The rules are checked when a player is SIGNED (INSERT, or an UPDATE that puts a
+-- different player in the slot). Moving the same player to another slot - which only
+-- change_squad_formation() does - re-checks positional fit; other updates (captaincy)
+-- change nothing the rules depend on and are not re-checked.
+-- Budget semantics: acquisition cost. cost_eur is fixed at signing and never re-priced,
+-- so a later valuation change cannot push a squad over budget. Club and position are
+-- facts about the player that a transfer or an admin edit can change after signing;
+-- such changes are not blocked but surface in squad_violations() (explicit invalid state).
 CREATE OR REPLACE FUNCTION trg_squad_player_rules() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
     v_squad    squads%ROWTYPE;
     v_player   players%ROWTYPE;
     v_role     text;
-    v_fit      smallint;
     v_same     integer;
-    v_total    bigint;
+    v_spent    bigint;
+    v_signing  boolean := TG_OP = 'INSERT' OR NEW.player_id IS DISTINCT FROM OLD.player_id;
     -- Rows that must not count towards the limits: the row being updated (OLD) and the
     -- occupant of the target slot. The API signs players with INSERT ... ON CONFLICT
     -- DO UPDATE, whose BEFORE INSERT trigger fires while the old occupant is still in
     -- the slot - counting him would reject replacements that are within budget.
     v_exclude  text := CASE WHEN TG_OP = 'UPDATE' THEN OLD.slot_code END;
 BEGIN
-    -- temporary slot codes are only used inside change_squad_formation(); the
-    -- deferred FK to formation_slots guarantees they are gone by COMMIT
-    IF NEW.slot_code LIKE '~%' THEN RETURN NEW; END IF;
+    IF NOT v_signing THEN
+        NEW.cost_eur := OLD.cost_eur;                  -- the price paid at signing never changes
+        -- captaincy; or parking in a temporary slot code inside change_squad_formation(),
+        -- whose deferred FK to formation_slots guarantees those codes are gone by COMMIT
+        IF NEW.slot_code = OLD.slot_code OR NEW.slot_code LIKE '~%' THEN RETURN NEW; END IF;
+    END IF;
 
     -- Row lock on the parent squad serialises concurrent edits of the same squad,
     -- so two simultaneous "add player" requests cannot both pass the budget check.
     SELECT * INTO v_squad FROM squads WHERE squad_id = NEW.squad_id FOR UPDATE;
     SELECT * INTO v_player FROM players WHERE player_id = NEW.player_id;
 
-    IF v_player.date_of_death IS NOT NULL OR coalesce(v_player.market_value_eur, 0) = 0 THEN
+    IF v_signing AND (v_player.date_of_death IS NOT NULL OR coalesce(v_player.market_value_eur, 0) = 0) THEN
         RAISE EXCEPTION '% is not available (no current market value)', v_player.name
             USING ERRCODE = 'SB005';
     END IF;
 
     SELECT fs.role_code INTO v_role FROM formation_slots fs
      WHERE fs.formation_id = NEW.formation_id AND fs.slot_code = NEW.slot_code;
-    v_fit := player_fit(v_role, NEW.player_id);
-    IF v_fit IS NULL THEN
+    IF player_fit(v_role, NEW.player_id) IS NULL THEN
         RAISE EXCEPTION '% (%) cannot play as % in slot %', v_player.name,
               coalesce(v_player.position, v_player.position_group::text, 'unknown'), v_role, NEW.slot_code
             USING ERRCODE = 'SB001', HINT = 'Pick a player whose position fits this slot.';
     END IF;
+    IF NOT v_signing THEN RETURN NEW; END IF;         -- same player in a new seat: club mix and spend unchanged
+
+    NEW.cost_eur := v_player.market_value_eur;        -- acquisition cost, whatever the client sent
 
     SELECT count(*) INTO v_same
       FROM squad_players sp JOIN players p ON p.player_id = sp.player_id
@@ -150,16 +198,16 @@ BEGIN
             USING ERRCODE = 'SB002';
     END IF;
 
-    SELECT coalesce(sum(p.market_value_eur), 0) INTO v_total
-      FROM squad_players sp JOIN players p ON p.player_id = sp.player_id
+    SELECT coalesce(sum(sp.cost_eur), 0) INTO v_spent
+      FROM squad_players sp
      WHERE sp.squad_id = NEW.squad_id
        AND sp.slot_code IS DISTINCT FROM v_exclude
        AND sp.slot_code <> NEW.slot_code
        AND sp.player_id <> NEW.player_id;
-    IF v_total + v_player.market_value_eur > v_squad.budget_eur THEN
-        RAISE EXCEPTION 'Over budget: signing % (EUR %) would take the squad to EUR % (budget EUR %)',
-              v_player.name, to_char(v_player.market_value_eur, 'FM999G999G999G999'),
-              to_char(v_total + v_player.market_value_eur, 'FM999G999G999G999'),
+    IF v_spent + NEW.cost_eur > v_squad.budget_eur THEN
+        RAISE EXCEPTION 'Over budget: signing % (EUR %) would take spending to EUR % (budget EUR %)',
+              v_player.name, to_char(NEW.cost_eur, 'FM999G999G999G999'),
+              to_char(v_spent + NEW.cost_eur, 'FM999G999G999G999'),
               to_char(v_squad.budget_eur, 'FM999G999G999G999')
             USING ERRCODE = 'SB003';
     END IF;
@@ -170,7 +218,10 @@ DROP TRIGGER IF EXISTS t_squad_player_rules ON squad_players;
 CREATE TRIGGER t_squad_player_rules BEFORE INSERT OR UPDATE ON squad_players
     FOR EACH ROW EXECUTE FUNCTION trg_squad_player_rules();
 
--- bump the squad's version on every lineup change (optimistic concurrency)
+-- Bump the squad's version on every lineup change (optimistic concurrency). Transition
+-- tables are specific to their event: an INSERT ... ON CONFLICT DO UPDATE that replaces a
+-- slot's occupant shows the replaced row only to the UPDATE trigger, so INSERT, UPDATE and
+-- DELETE each need their own statement-level trigger.
 CREATE OR REPLACE FUNCTION trg_squad_players_bump() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -179,37 +230,53 @@ BEGIN
     RETURN NULL;
 END $$;
 
+CREATE OR REPLACE FUNCTION trg_squad_players_bump_upd() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE squads SET version = version + 1
+     WHERE squad_id IN (SELECT squad_id FROM old_rows UNION SELECT squad_id FROM new_rows);
+    RETURN NULL;
+END $$;
+
 DROP TRIGGER IF EXISTS t_squad_players_bump_ins ON squad_players;
 CREATE TRIGGER t_squad_players_bump_ins AFTER INSERT ON squad_players
     REFERENCING NEW TABLE AS changed_rows
     FOR EACH STATEMENT EXECUTE FUNCTION trg_squad_players_bump();
+DROP TRIGGER IF EXISTS t_squad_players_bump_upd ON squad_players;
+CREATE TRIGGER t_squad_players_bump_upd AFTER UPDATE ON squad_players
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION trg_squad_players_bump_upd();
 DROP TRIGGER IF EXISTS t_squad_players_bump_del ON squad_players;
 CREATE TRIGGER t_squad_players_bump_del AFTER DELETE ON squad_players
     REFERENCING OLD TABLE AS changed_rows
     FOR EACH STATEMENT EXECUTE FUNCTION trg_squad_players_bump();
 
--- changing budget / club limit must not invalidate the current lineup
+-- Tightening the budget or the club limit must not invalidate the current lineup.
+-- Loosening is always allowed - it is one way to clear a violation that a transfer caused.
 CREATE OR REPLACE FUNCTION trg_squad_settings_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-    v_total bigint;
+    v_spent bigint;
     v_max   integer;
 BEGIN
-    SELECT coalesce(sum(p.market_value_eur), 0) INTO v_total
-      FROM squad_players sp JOIN players p USING (player_id) WHERE sp.squad_id = NEW.squad_id;
-    IF v_total > NEW.budget_eur THEN
-        RAISE EXCEPTION 'Budget EUR % is below the current squad value EUR %',
-              to_char(NEW.budget_eur, 'FM999G999G999G999'), to_char(v_total, 'FM999G999G999G999')
-            USING ERRCODE = 'SB004';
+    IF NEW.budget_eur < OLD.budget_eur THEN
+        SELECT coalesce(sum(cost_eur), 0) INTO v_spent FROM squad_players WHERE squad_id = NEW.squad_id;
+        IF v_spent > NEW.budget_eur THEN
+            RAISE EXCEPTION 'Budget EUR % is below the EUR % already spent on this squad',
+                  to_char(NEW.budget_eur, 'FM999G999G999G999'), to_char(v_spent, 'FM999G999G999G999')
+                USING ERRCODE = 'SB004';
+        END IF;
     END IF;
-    SELECT coalesce(max(n), 0) INTO v_max FROM (
-        SELECT count(*) AS n FROM squad_players sp JOIN players p USING (player_id)
-        JOIN clubs c ON c.club_id = p.current_club_id
-        WHERE sp.squad_id = NEW.squad_id AND NOT c.is_pseudo
-        GROUP BY p.current_club_id) x;
-    IF v_max > NEW.max_per_club THEN
-        RAISE EXCEPTION 'The squad already has % players from one club (new limit %)', v_max, NEW.max_per_club
-            USING ERRCODE = 'SB004';
+    IF NEW.max_per_club < OLD.max_per_club THEN
+        SELECT coalesce(max(n), 0) INTO v_max FROM (
+            SELECT count(*) AS n FROM squad_players sp JOIN players p USING (player_id)
+            JOIN clubs c ON c.club_id = p.current_club_id
+            WHERE sp.squad_id = NEW.squad_id AND NOT c.is_pseudo
+            GROUP BY p.current_club_id) x;
+        IF v_max > NEW.max_per_club THEN
+            RAISE EXCEPTION 'The squad already has % players from one club (new limit %)', v_max, NEW.max_per_club
+                USING ERRCODE = 'SB004';
+        END IF;
     END IF;
     RETURN NEW;
 END $$;
@@ -217,6 +284,62 @@ END $$;
 DROP TRIGGER IF EXISTS t_squad_settings_guard ON squads;
 CREATE TRIGGER t_squad_settings_guard BEFORE UPDATE OF budget_eur, max_per_club ON squads
     FOR EACH ROW EXECUTE FUNCTION trg_squad_settings_guard();
+
+-- Every rule the lineup breaks RIGHT NOW. A signing is checked by the trigger above, but a
+-- transfer, a position change or retirement can later make a signed player break a rule;
+-- this lists those cases (one row per affected player) so the squad is flagged, not silently
+-- invalid. The budget cannot appear: spending is fixed at signing (cost_eur).
+CREATE OR REPLACE FUNCTION squad_violations(p_squad_id integer)
+RETURNS TABLE (rule text, slot_code text, player_id integer, detail text)
+LANGUAGE sql STABLE AS $$
+    WITH members AS (
+        SELECT sp.slot_code, sp.player_id, fs.role_code, p.name, p.position, p.position_group,
+               p.date_of_death, p.market_value_eur, c.name AS club, c.is_pseudo,
+               count(*) OVER (PARTITION BY p.current_club_id) AS from_club
+        FROM squad_players sp
+        JOIN formation_slots fs ON fs.formation_id = sp.formation_id AND fs.slot_code = sp.slot_code
+        JOIN players p ON p.player_id = sp.player_id
+        LEFT JOIN clubs c ON c.club_id = p.current_club_id
+        WHERE sp.squad_id = p_squad_id
+    )
+    SELECT 'position', m.slot_code, m.player_id,
+           format('%s (%s) no longer fits the %s slot', m.name,
+                  coalesce(m.position, m.position_group::text, 'no position'), m.role_code)
+    FROM members m WHERE player_fit(m.role_code, m.player_id) IS NULL
+    UNION ALL
+    SELECT 'club_limit', m.slot_code, m.player_id,
+           format('%s players from %s (limit %s)', m.from_club, m.club, s.max_per_club)
+    FROM members m JOIN squads s ON s.squad_id = p_squad_id
+    WHERE NOT m.is_pseudo AND m.from_club > s.max_per_club
+    UNION ALL
+    SELECT 'unavailable', m.slot_code, m.player_id, format('%s is no longer available', m.name)
+    FROM members m WHERE m.date_of_death IS NOT NULL OR coalesce(m.market_value_eur, 0) = 0
+    ORDER BY 1, 2
+$$;
+
+-- Squad overview (RLS on squads applies because of security_invoker).
+-- spent_eur (acquisition cost) is what the budget counts; squad_value_eur is today's value.
+CREATE OR REPLACE VIEW v_squad_overview WITH (security_invoker = true) AS
+SELECT s.squad_id, s.owner_id, u.username::text AS owner, u.display_name AS owner_name,
+       s.name, s.formation_id, f.code AS formation, s.budget_eur, s.max_per_club,
+       s.is_public, s.notes, s.version, s.created_at, s.updated_at,
+       count(sp.player_id)::int                                        AS players,
+       (count(sp.player_id) FILTER (WHERE fs.is_starter))::int         AS starters,
+       coalesce(sum(sp.cost_eur), 0)::bigint                           AS spent_eur,
+       (s.budget_eur - coalesce(sum(sp.cost_eur), 0))::bigint          AS remaining_eur,
+       coalesce(sum(p.market_value_eur), 0)::bigint                    AS squad_value_eur,
+       round(avg(age_at(p.date_of_birth)) FILTER (WHERE fs.is_starter), 1) AS avg_age_xi,
+       round(avg(r.rating) FILTER (WHERE fs.is_starter), 1)            AS avg_rating_xi,
+       count(DISTINCT p.current_club_id)::int                          AS distinct_clubs,
+       (SELECT count(*) FROM squad_violations(s.squad_id))::int         AS violations
+FROM squads s
+JOIN app_users  u ON u.user_id = s.owner_id
+JOIN formations f ON f.formation_id = s.formation_id
+LEFT JOIN squad_players   sp ON sp.squad_id = s.squad_id
+LEFT JOIN formation_slots fs ON fs.formation_id = sp.formation_id AND fs.slot_code = sp.slot_code
+LEFT JOIN players         p  ON p.player_id = sp.player_id
+LEFT JOIN mv_player_ratings r ON r.player_id = sp.player_id
+GROUP BY s.squad_id, u.username, u.display_name, f.code;
 
 -- ------------------------------------------------ formation change (deferred FKs)
 CREATE OR REPLACE FUNCTION change_squad_formation(p_squad_id integer, p_formation_id smallint)
@@ -329,13 +452,13 @@ LANGUAGE sql STABLE AS $$
     slot AS (SELECT fs.* FROM formation_slots fs JOIN s ON fs.formation_id = s.formation_id
              WHERE fs.slot_code = p_slot),
     current_xi AS (
-        SELECT sp.slot_code, p.player_id, p.market_value_eur, p.current_club_id, c.is_pseudo
+        SELECT sp.slot_code, p.player_id, sp.cost_eur, p.current_club_id, c.is_pseudo
         FROM squad_players sp JOIN players p USING (player_id)
         LEFT JOIN clubs c ON c.club_id = p.current_club_id
         WHERE sp.squad_id = p_squad_id),
     budget_left AS (
         SELECT (SELECT budget_eur FROM s)
-             - coalesce((SELECT sum(market_value_eur) FROM current_xi WHERE slot_code <> p_slot), 0) AS eur),
+             - coalesce((SELECT sum(cost_eur) FROM current_xi WHERE slot_code <> p_slot), 0) AS eur),
     full_clubs AS (
         SELECT current_club_id FROM current_xi
         WHERE slot_code <> p_slot AND current_club_id IS NOT NULL AND NOT coalesce(is_pseudo, false)
@@ -407,8 +530,8 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM squad_players sp WHERE sp.squad_id = p_squad_id AND sp.slot_code = fs.slot_code);
 
     FOR r IN SELECT * FROM _fill_slots ORDER BY w DESC, ord LOOP
-        SELECT coalesce(sum(p.market_value_eur), 0) INTO v_spent
-          FROM squad_players sp JOIN players p USING (player_id) WHERE sp.squad_id = p_squad_id;
+        SELECT coalesce(sum(sp.cost_eur), 0) INTO v_spent
+          FROM squad_players sp WHERE sp.squad_id = p_squad_id;
         SELECT sum(w) INTO v_weights FROM _fill_slots f
          WHERE NOT EXISTS (SELECT 1 FROM squad_players sp WHERE sp.squad_id = p_squad_id AND sp.slot_code = f.slot_code);
         v_cap := floor((v_squad.budget_eur - v_spent) * r.w / nullif(v_weights, 0));
@@ -466,9 +589,10 @@ BEGIN
             app_user_id(), now())
     RETURNING transfer_id INTO v_id;
 
-    -- close the previous spell and open the new one (exclusion constraint checks overlap)
+    -- close the previous spell and open the new one (exclusion constraint checks overlap);
+    -- a recorded move also settles a previously uncertain end date
     UPDATE player_club_spells
-       SET during = daterange(lower(during), p_date, '[)')
+       SET during = daterange(lower(during), p_date, '[)'), end_uncertain = FALSE
      WHERE player_id = p_player_id AND upper_inf(during) AND lower(during) < p_date;
     INSERT INTO player_club_spells (player_id, club_id, during, via_kind, transfer_id)
     VALUES (p_player_id, p_to_club_id, daterange(p_date, NULL, '[)'), p_kind, v_id);

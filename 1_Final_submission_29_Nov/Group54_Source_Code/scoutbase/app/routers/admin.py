@@ -3,12 +3,13 @@ maintenance and database introspection. Every endpoint requires the admin role -
 and row-level security enforces the same rule again inside PostgreSQL."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app import activity, idempotency, sync
 from app.db import Principal, mongo, pg
 from app.responses import ok
 from app.security import require_role
@@ -61,15 +62,23 @@ class ValuationIn(BaseModel):
     value_eur: int = Field(ge=0, le=500_000_000)
 
 
-def _log(user: Principal, action: str, **details):
-    mongo().write("activity_feed", "insert_one", {"ts": datetime.now(timezone.utc), "user": user.username,
-                                                   "action": action, "details": details}, label="activity feed")
+def _squads_flagged(db, player_id: int) -> int:
+    """Squads in which this player now breaks a rule (club limit, position) - a transfer or a
+    position change is allowed, but the squads it affects are flagged, never silently invalid."""
+    return db.val("""SELECT count(*) FROM squad_players sp
+                     WHERE sp.player_id = %(p)s
+                       AND EXISTS (SELECT 1 FROM squad_violations(sp.squad_id) v WHERE v.player_id = %(p)s)""",
+                  {"p": player_id}, label="squads this change pushed into a rule violation")
 
 
 @router.post("/players", status_code=201)
-def create_player(body: PlayerIn, user: Principal = Depends(admin_only)):
+def create_player(body: PlayerIn, user: Principal = Depends(admin_only),
+                  key: str | None = Depends(idempotency.header)):
     """Multi-table insert in ONE transaction: player + primary citizenship + first valuation."""
     with pg(user) as db:
+        replay = idempotency.claim(db, key, "POST /api/admin/players", body.model_dump())
+        if replay is not None:
+            return ok(replay)
         pid = db.val("""
             INSERT INTO players (player_id, name, date_of_birth, position_group, position, foot, height_cm,
                                  current_club_id, contract_expires, joined_on)
@@ -82,8 +91,11 @@ def create_player(body: PlayerIn, user: Principal = Depends(admin_only)):
                 (pid, body.nationality_id), label="insert primary citizenship")
         db.exec("INSERT INTO market_valuations (player_id, valuation_date, value_eur) VALUES (%s, data_as_of(), %s)",
                 (pid, body.market_value_eur), label="insert valuation (trigger syncs players.market_value_eur)")
-    _log(user, "player-created", player_id=pid, name=body.name)
-    return ok({"player_id": pid})
+        activity.queue(db, user, "player-created", public=True, player_id=pid, name=body.name)
+        out = {"player_id": pid}
+        idempotency.store(db, key, out)
+    sync.kick()
+    return ok(out)
 
 
 @router.patch("/players/{player_id}")
@@ -98,10 +110,12 @@ def update_player(player_id: int, body: PlayerPatch, user: Principal = Depends(a
     with pg(user) as db:
         n = db.exec(f"UPDATE players SET {sets} WHERE player_id = %(pid)s", {**fields, "pid": player_id},
                     label="update player (audited by trigger)")
-    if not n:
-        raise HTTPException(404, "Player not found")
-    _log(user, "player-updated", player_id=player_id, fields=list(fields))
-    return ok({"player_id": player_id, "updated": list(fields)})
+        if not n:
+            raise HTTPException(404, "Player not found")
+        activity.queue(db, user, "player-updated", public=True, player_id=player_id, fields=list(fields))
+        flagged = _squads_flagged(db, player_id)
+    sync.kick()
+    return ok({"player_id": player_id, "updated": list(fields), "squads_flagged": flagged})
 
 
 @router.get("/players/{player_id}/dependents")
@@ -126,10 +140,11 @@ def dependents(player_id: int, user: Principal = Depends(admin_only)):
 def delete_player(player_id: int, user: Principal = Depends(admin_only)):
     with pg(user) as db:
         n = db.exec("DELETE FROM players WHERE player_id = %s", (player_id,),
-                    label="delete player (cascades to 9 child tables)")
-    if not n:
-        raise HTTPException(404, "Player not found")
-    _log(user, "player-deleted", player_id=player_id)
+                    label="delete player (cascades to 9 child tables; MongoDB follows via the outbox)")
+        if not n:
+            raise HTTPException(404, "Player not found")
+        activity.queue(db, user, "player-deleted", public=True, player_id=player_id)
+    sync.kick()
     return ok({"deleted": player_id})
 
 
@@ -151,8 +166,10 @@ def record_transfer(body: TransferIn, user: Principal = Depends(admin_only)):
                       body.new_value_eur),
                      label="record_transfer(): row lock + transfer + spells + player + valuation, atomically")
         row = db.one("SELECT * FROM v_transfer_feed WHERE transfer_id = %s", (tid,), label="new transfer")
-    _log(user, "transfer-recorded", transfer_id=tid, player=row["player_name"], to=row["to_club"],
-         fee=body.fee_eur)
+        activity.queue(db, user, "transfer-recorded", public=True, transfer_id=tid, player=row["player_name"],
+                       to=row["to_club"], fee=body.fee_eur)
+        row["squads_flagged"] = _squads_flagged(db, body.player_id)
+    sync.kick()
     return ok(row)
 
 
@@ -170,6 +187,7 @@ def add_valuation(body: ValuationIn, user: Principal = Depends(admin_only)):
         row["partition"] = db.val("""SELECT tableoid::regclass::text FROM market_valuations
                                      WHERE player_id = %s AND valuation_date = %s""",
                                   (body.player_id, body.valuation_date), label="which partition stored the row?")
+    sync.kick()
     return ok(row)
 
 
@@ -195,7 +213,7 @@ def audit(table: str | None = Query(None, max_length=40), limit: int = Query(50,
 
 
 @router.get("/activity")
-def activity(limit: int = Query(40, le=200), user: Principal = Depends(admin_only)):
+def activity_log(limit: int = Query(40, le=200), user: Principal = Depends(admin_only)):
     rows = mongo().find("activity_feed", {}, sort=[("$natural", -1)], limit=limit,
                         label="capped collection, newest first ($natural order)")
     return ok(rows)

@@ -1,4 +1,4 @@
-import { api, auth } from '../api.js';
+import { api, auth, newIdempotencyKey } from '../api.js';
 import { h, clear, fmt, card, table, tabs, field, toast, typeahead, spinner, empty, linkPlayer, pageHead } from '../ui.js';
 import { requireLogin } from '../app.js';
 
@@ -19,6 +19,12 @@ export async function render(root) {
   root.append(t.el, body);
   async function show(k) { clear(body).append(spinner()); const el = await TABS[k](); clear(body).append(el); }
   await show('players');
+}
+
+// transfers and position changes are allowed even when a fantasy squad holds the player;
+// the squads that now break a rule are flagged there, and the admin is told how many
+function flaggedNote(n) {
+  return n ? ` · ${n} squad${n > 1 ? 's' : ''} now break${n > 1 ? '' : 's'} a squad rule and ${n > 1 ? 'are' : 'is'} flagged` : '';
 }
 
 function playerPicker(label, onPick) {
@@ -46,6 +52,7 @@ const TABS = {
     const nat = h('select', {}, filters.nationalities.map(n => h('option', { value: n.country_id }, n.name)));
     const value = h('input', { type: 'number', value: 2, min: 0 });
     let club = null;
+    let key = newIdempotencyKey();                // repeated clicks create the player once
     const created = h('div');
     const createCard = card('Create player', { sub: 'one transaction: INSERT player + citizenship + valuation', engine: 'pg' },
       h('div', { class: 'grid g2' }, field('Name', name), field('Date of birth', dob), field('Position', pos), field('Nationality', nat),
@@ -53,7 +60,9 @@ const TABS = {
       h('div', { class: 'row', style: { marginTop: '12px' } }, h('button', { class: 'btn primary', onclick: async () => {
         try {
           const r = await api.post('/api/admin/players', { name: name.value, date_of_birth: dob.value, position: pos.value,
-            nationality_id: Number(nat.value), market_value_eur: Math.round(Number(value.value) * 1e6), current_club_id: club ? club.club_id : null });
+            nationality_id: Number(nat.value), market_value_eur: Math.round(Number(value.value) * 1e6), current_club_id: club ? club.club_id : null },
+            { idempotencyKey: key });
+          key = newIdempotencyKey();
           toast(`Player ${r.player_id} created - the valuation trigger set their market value`);
           clear(created).append(h('div', { class: 'note' }, 'Created ', linkPlayer(r.player_id, `${name.value} (#${r.player_id})`), '. Ids for app-created players come from a sequence starting at 5,000,000.'));
         } catch (e) { toast(e.message, 'err', 'Rejected by the database'); }
@@ -75,7 +84,10 @@ const TABS = {
               if (height.value) body.height_cm = Number(height.value);
               if (foot.value) body.foot = foot.value;
               if (contract.value) body.contract_expires = contract.value;
-              try { const r = await api.patch(`/api/admin/players/${p.player_id}`, body); toast(`Updated ${r.updated.join(', ')} - see the audit log`); }
+              try {
+                const r = await api.patch(`/api/admin/players/${p.player_id}`, body);
+                toast(`Updated ${r.updated.join(', ')} - see the audit log${flaggedNote(r.squads_flagged)}`, r.squads_flagged ? 'warn' : 'ok');
+              }
               catch (e) { toast(e.message, 'err', 'Rejected by a CHECK constraint'); }
             } }, 'Save changes'),
             h('button', { class: 'btn danger', onclick: async () => {
@@ -113,7 +125,7 @@ const TABS = {
             const r = await api.post('/api/admin/transfers', { player_id: player.player_id, to_club_id: club.club_id, transfer_date: date.value,
               fee_eur: Math.round(Number(fee.value || 0) * 1e6), kind: kind.value,
               new_value_eur: newValue.value ? Math.round(Number(newValue.value) * 1e6) : null });
-            toast(`${r.player_name}: ${r.from_club} → ${r.to_club}`);
+            toast(`${r.player_name}: ${r.from_club} → ${r.to_club}${flaggedNote(r.squads_flagged)}`, r.squads_flagged ? 'warn' : 'ok');
             out.prepend(h('div', { class: 'note', style: { marginBottom: '8px' } }, `#${r.transfer_id} · ${r.player_name}: ${r.from_club} → ${r.to_club} (${fmt.eur(r.fee_eur)}) on ${fmt.date(r.transfer_date)}`));
           } catch (e) { toast(e.message, 'err', 'Transfer rejected'); }
         } }, 'Record transfer'))),

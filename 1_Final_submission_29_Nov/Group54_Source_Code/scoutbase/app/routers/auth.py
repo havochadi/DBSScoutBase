@@ -1,12 +1,11 @@
 """Login / registration. Credentials are checked by the authenticate() SQL function."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.db import Principal, mongo, pg
+from app import activity, sync
+from app.db import Principal, pg
 from app.responses import ok
 from app.security import current_user, issue_token
 
@@ -34,11 +33,11 @@ def login(body: Login):
     with pg() as db:
         row = db.one("SELECT * FROM authenticate(%s, %s)", (body.username, body.password),
                      label="authenticate() - bcrypt check inside PostgreSQL")
-    if not row:
-        raise HTTPException(401, "Wrong username or password")
-    mongo().write("activity_feed", "insert_one",
-                  {"ts": datetime.now(timezone.utc), "user": row["username"], "action": "login"},
-                  label="log activity (capped collection)")
+        if not row:
+            raise HTTPException(401, "Wrong username or password")
+        # who logs in when is personal: a private entry, visible to that user and to admins
+        activity.queue(db, Principal(row["user_id"], row["username"], row["role"]), "login", public=False)
+    sync.kick()
     return ok(_session(row))
 
 
@@ -49,9 +48,8 @@ def register(body: Register):
                      label="register_user() - SECURITY DEFINER")
         row = db.one("SELECT user_id, username::text, display_name, role FROM app_users WHERE user_id = %s",
                      (uid,), label="load new user")
-    mongo().write("activity_feed", "insert_one",
-                  {"ts": datetime.now(timezone.utc), "user": row["username"], "action": "registered"},
-                  label="log activity (capped collection)")
+        activity.queue(db, Principal(row["user_id"], row["username"], row["role"]), "registered", public=False)
+    sync.kick()
     return ok(_session(row))
 
 
