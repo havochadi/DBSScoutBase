@@ -1,30 +1,31 @@
 // Application shell: navigation, hash router, auth, global search, query-trace drawer.
+import { icon } from './icons.js';
 import { api, auth, traceStore } from './api.js';
-import { h, clear, fmt, esc, toast, modal, field, spinner, typeahead } from './ui.js';
+import { h, clear, fmt, esc, toast, modal, field, spinner, typeahead, hideTip } from './ui.js';
 
 const NAV = [
   ['Discover', [
-    ['#/', '◉', 'Dashboard'],
-    ['#/players', '☺', 'Players'],
-    ['#/clubs', '⛨', 'Clubs'],
-    ['#/market', '€', 'Transfer market'],
+    ['#/', 'overview', 'Overview'],
+    ['#/players', 'players', 'Players'],
+    ['#/clubs', 'clubs', 'Clubs'],
+    ['#/market', 'market', 'Transfer market'],
   ]],
   ['Build', [
-    ['#/squads', '▦', 'Squad builder'],
-    ['#/watchlist', '★', 'Watchlist'],
+    ['#/squads', 'squads', 'Squad builder'],
+    ['#/watchlist', 'watchlist', 'Watchlist'],
   ]],
   ['Analyse', [
-    ['#/matches', '⚽', 'Match centre'],
-    ['#/zone', '▭', 'Zone lab'],
-    ['#/leaders', '↑', 'Leaderboards'],
-    ['#/network', '⇄', 'Six degrees'],
+    ['#/matches', 'matches', 'Match centre'],
+    ['#/zone', 'zone', 'Zone lab'],
+    ['#/leaders', 'leaders', 'Leaderboards'],
+    ['#/network', 'network', 'Six degrees'],
   ]],
   ['Scout', [
-    ['#/scouting', '✎', 'Scouting reports'],
+    ['#/scouting', 'reports', 'Scouting reports'],
   ]],
   ['Engine room', [
-    ['#/bench', '⏱', 'Benchmark lab'],
-    ['#/admin', '⚙', 'Admin'],
+    ['#/bench', 'bench', 'Benchmark lab'],
+    ['#/admin', 'admin', 'Admin'],
   ]],
 ];
 
@@ -55,20 +56,34 @@ let renderToken = 0;
 
 function renderNav() {
   const nav = clear(document.getElementById('nav'));
-  const here = location.hash || '#/';
+  const section = (location.hash || '#/').split(/[/?]/)[1] || '';
+  const parent = { player: 'players', sbplayer: 'players', compare: 'players', club: 'clubs', squad: 'squads', match: 'matches' };
+  const currentHref = '#/' + (parent[section] || section);
+  let current = 'Page';
   for (const [group, items] of NAV) {
-    nav.appendChild(h('div', { class: 'group' }, group));
+    const section = h('section', {}, h('h3', {}, group));
     for (const [href, ico, label] of items) {
-      const active = href === '#/' ? here === '#/' || here === '' : here.startsWith(href.replace(/s$/, ''));
-      nav.appendChild(h('a', { href, class: active ? 'active' : '' }, h('span', { class: 'ico' }, ico), label));
+      const active = href === currentHref;
+      if (active) current = label;
+      section.append(h('a', { href, 'aria-current': active ? 'page' : null }, icon(ico), label));
     }
+    nav.append(section);
   }
+  const primary = document.querySelectorAll('.primary-nav a');
+  for (const link of primary) {
+    if (link.hash === currentHref) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  document.getElementById('menu-btn').classList.toggle('active', ![...primary].some(a => a.hash === currentHref));
+  document.title = current + ' · Scoutbase';
 }
 
+const toolsMenu = document.getElementById('tools-menu');
 async function route() {
   const hash = location.hash || '#/';
   renderNav();
-  document.getElementById('sidebar').classList.remove('open');
+  toolsMenu.close();
+  hideTip();
   const match = ROUTES.map(([re, page]) => [hash.match(re), page]).find(([m]) => m);
   const token = ++renderToken;
   clear(view).appendChild(spinner());
@@ -140,17 +155,31 @@ function renderUser() {
 
 // ---------------------------------------------------------------- global search
 function mountSearch() {
-  const input = h('input', { type: 'search', placeholder: 'Search players and clubs — typos welcome (e.g. "mbape", "barca")',
+  const input = h('input', { type: 'search', 'aria-keyshortcuts': 'Meta+K Control+K',
     'aria-label': 'Search players and clubs' });
+  const phone = matchMedia('(max-width: 670px)');
+  const setHint = () => { input.placeholder = phone.matches ? 'Search' : 'Search players or clubs'; };
+  setHint();
+  phone.addEventListener('change', setHint);
   const slot = document.getElementById('global-search');
   slot.appendChild(input);
-  typeahead(input, async (q) => {
+  const wrap = typeahead(input, async (q) => {
     const r = await api.get('/api/search', { q });
     return [
       ...r.players.map(p => ({ label: p.name, sub: `${p.position || ''} · ${p.club || ''} · ${fmt.eur(p.market_value_eur)}`, href: `#/player/${p.player_id}` })),
       ...r.clubs.map(c => ({ label: c.name, sub: `Club${c.league_id ? ' · ' + c.league_id : ''}`, href: `#/club/${c.club_id}` })),
     ];
   }, (it) => { location.hash = it.href; input.value = ''; });
+  wrap.prepend(icon('search', 16));
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  wrap.append(h('kbd', { 'aria-hidden': 'true' }, mac ? '⌘ K' : 'Ctrl K'));
+  document.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !document.querySelector('.modal, dialog[open], .drawer.open')) {
+      e.preventDefault();
+      input.focus();
+      input.select();
+    }
+  });
 }
 
 // ---------------------------------------------------------------- trace drawer
@@ -185,15 +214,47 @@ function renderDrawer() {
 }
 
 function initChrome() {
-  document.getElementById('trace-btn').onclick = () => { document.getElementById('drawer').classList.toggle('open'); renderDrawer(); };
-  document.getElementById('drawer-close').onclick = () => document.getElementById('drawer').classList.remove('open');
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('drawer').classList.remove('open'); });
-  document.getElementById('menu-btn').onclick = () => document.getElementById('sidebar').classList.toggle('open');
-  document.getElementById('theme-toggle').onclick = () => {
+  document.querySelector('.skip-link').onclick = e => { e.preventDefault(); view.focus(); };
+  const drawer = document.getElementById('drawer');
+  const trace = document.getElementById('trace-btn');
+  function setTrace(open) {
+    drawer.inert = !open;
+    drawer.classList.toggle('open', open);
+    trace.setAttribute('aria-expanded', String(open));
+    if (open) { renderDrawer(); document.getElementById('drawer-close').focus(); }
+    else trace.focus();
+  }
+  trace.prepend(icon('layers', 17));
+  trace.onclick = () => setTrace(drawer.inert);
+  document.getElementById('drawer-close').onclick = () => setTrace(false);
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (!drawer.inert) setTrace(false);
+  });
+  const menu = document.getElementById('menu-btn');
+  menu.prepend(icon('overview', 15));
+  menu.onclick = () => toolsMenu.showModal();
+  const close = document.getElementById('nav-close');
+  close.append(icon('close'));
+  close.onclick = () => toolsMenu.close();
+  toolsMenu.addEventListener('click', e => {
+    if (e.target.closest('a')) toolsMenu.close();
+    if (e.target === toolsMenu) {
+      const bounds = toolsMenu.getBoundingClientRect();
+      if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) toolsMenu.close();
+    }
+  });
+
+  const toggle = document.getElementById('theme-toggle');
+  const showTheme = () => toggle.replaceChildren(icon('theme', 16),
+    document.documentElement.dataset.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+  showTheme();
+  toggle.onclick = () => {
     const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem('sb-theme', next); } catch (e) { /* ignore */ }
-    route();
+    showTheme();
+    if (!view.querySelector('.dashboard, .player-filters')) route();
   };
   traceStore.listeners.add(() => {
     document.getElementById('trace-count').textContent = traceStore.count();

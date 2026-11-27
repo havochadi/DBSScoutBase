@@ -51,7 +51,7 @@ export function slotEl(sl, { onSlot, selected, showChem, absolute = false }) {
     tabindex: onSlot ? 0 : null, role: onSlot ? 'button' : null,
     'aria-label': filled ? `${sl.slot_code}: ${sl.name}` : `Empty slot ${sl.slot_code}`,
     onclick: onSlot ? () => onSlot(sl) : null,
-    onkeydown: onSlot ? (e) => { if (e.key === 'Enter') onSlot(sl); } : null,
+    onkeydown: onSlot ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSlot(sl); } } : null,
     onmousemove: filled ? (e) => tooltip(e, `<b>${esc(sl.name)}</b>${esc(sl.position || '')} · ${esc(sl.club_name || '')}<br>` +
       `Value ${fmt.eur(sl.market_value_eur)} · Rating ${sl.rating ?? '–'}${sl.fit ? ` · Fit ${sl.fit}%` : ''}` +
       `${sl.chemistry !== null && sl.chemistry !== undefined ? ` · Chem ${sl.chemistry}/10` : ''}`) : null,

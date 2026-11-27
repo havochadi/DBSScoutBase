@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,36 +8,44 @@
   <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/app.css">
   <script>
-    try { const t = localStorage.getItem('sb-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+    try { const t = localStorage.getItem('sb-theme'); if (['dark', 'light'].includes(t)) document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
 </head>
 <body>
+  <a href="#view" class="skip-link">Skip to content</a>
   <div class="app">
-    <aside class="sidebar" id="sidebar">
-      <a class="brand" href="#/">
-        <img src="img/favicon.svg" alt="" width="30" height="30">
-        <span><b>Scout<span>base</span></b><small>INF2003 · Group 54</small></span>
-      </a>
-      <nav id="nav"></nav>
-      <div class="sidebar-foot">
-        <div class="asof" id="asof">Loading data…</div>
-        <button class="btn ghost sm" id="theme-toggle" type="button" aria-label="Toggle light or dark theme">◐ Theme</button>
-      </div>
-    </aside>
     <div class="main">
       <header class="topbar">
-        <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open navigation">☰</button>
-        <div class="search" id="global-search"></div>
+        <a class="brand" href="#/" aria-label="Scoutbase home">
+          <img src="img/favicon.svg" width="36" height="36" alt="">
+          <b>Scout<span>base</span></b>
+        </a>
+        <nav class="primary-nav" aria-label="Primary">
+          <a href="#/">Overview</a>
+          <a href="#/players">Players</a>
+          <a href="#/market">Market</a>
+          <a href="#/matches">Matches</a>
+          <button id="menu-btn" type="button" aria-haspopup="dialog" aria-controls="tools-menu">All tools</button>
+        </nav>
+        <div id="global-search"></div>
         <div class="topbar-right">
-          <button class="btn ghost trace-btn" id="trace-btn" type="button" title="Show every SQL and MongoDB query behind this page">
+          <button class="btn ghost trace-btn" id="trace-btn" type="button" aria-controls="drawer" aria-expanded="false" aria-label="Under the hood" title="Show every SQL and MongoDB query behind this page">
             <span class="dot pg"></span><span class="dot mongo"></span> Under the hood <span class="count" id="trace-count">0</span>
           </button>
           <div id="user-slot"></div>
         </div>
       </header>
-      <section id="view" class="view" tabindex="-1"></section>
+      <main id="view" class="view" tabindex="-1"></main>
     </div>
-    <aside class="drawer" id="drawer" aria-label="Query trace">
+    <dialog class="tools-menu" id="tools-menu" aria-labelledby="tools-title">
+      <div class="tools-head"><h2 id="tools-title">All tools</h2><button id="nav-close" class="icon-btn" aria-label="Close tools"></button></div>
+      <nav id="nav" aria-label="All tools"></nav>
+      <div class="tools-foot">
+        <div class="asof" id="asof">Loading data…</div>
+        <button class="btn ghost sm" id="theme-toggle" type="button"></button>
+      </div>
+    </dialog>
+    <aside class="drawer" id="drawer" aria-label="Query trace" inert>
       <div class="drawer-head">
         <div><b>Under the hood</b><small>Queries executed for the requests on this page</small></div>
         <button class="icon-btn" id="drawer-close" aria-label="Close">✕</button>

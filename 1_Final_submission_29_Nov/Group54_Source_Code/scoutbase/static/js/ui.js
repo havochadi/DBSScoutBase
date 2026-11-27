@@ -114,19 +114,23 @@ export function avatar(name, url, large = false) {
   const el = h('div', { class: `avatar ${large ? 'lg' : ''}` }, initials(name));
   if (url && !/default/.test(url)) {
     const img = h('img', { src: url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
-    img.onload = () => { clear(el); el.appendChild(img); };
+    img.onload = () => img.classList.add('ready');
+    img.onerror = () => img.remove();
+    el.appendChild(img);
   }
   return el;
 }
 
-export function spinner() { return h('div', { class: 'loading' }, h('div', { class: 'spinner' })); }
+export function spinner() { return h('div', { class: 'loading', role: 'status' }, h('div', { class: 'spinner' }), h('span', { class: 'sr-only' }, 'Loading')); }
 export function empty(msg) { return h('div', { class: 'empty' }, msg); }
 
 export function table(columns, rows, opts = {}) {
   const thead = h('thead', {}, h('tr', {}, columns.map(c => h('th', { class: c.align || '' , title: c.title || null}, c.label))));
   const tbody = h('tbody', {}, rows.map((r, i) => h('tr', {
     class: opts.onRowClick ? 'click' : '',
-    onclick: opts.onRowClick ? () => opts.onRowClick(r, i) : null,
+    onclick: opts.onRowClick ? e => {
+      if (!e.target.closest('a, button, input, select, textarea, label')) opts.onRowClick(r, i);
+    } : null,
   }, columns.map(c => {
     const v = c.render ? c.render(r, i) : r[c.key];
     return h('td', { class: c.align || '' }, v === null || v === undefined || v === '' ? '–' : v);
@@ -138,12 +142,25 @@ export function table(columns, rows, opts = {}) {
 export function tabs(items, active, onChange) {
   const bar = h('div', { class: 'tabs', role: 'tablist' });
   const set = (key) => {
-    for (const b of bar.children) b.classList.toggle('active', b.dataset.key === key);
+    for (const b of bar.children) {
+      const active = b.dataset.key === key;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', String(active));
+      b.tabIndex = active ? 0 : -1;
+    }
     onChange(key);
   };
   for (const it of items) {
     bar.appendChild(h('button', { type: 'button', role: 'tab', dataset: { key: it.key },
-      class: it.key === active ? 'active' : '', onclick: () => set(it.key) }, it.label));
+      'aria-selected': String(it.key === active), tabindex: it.key === active ? 0 : -1,
+      class: it.key === active ? 'active' : '', onclick: () => set(it.key),
+      onkeydown: e => {
+        const i = items.indexOf(it);
+        const next = { ArrowRight: (i + 1) % items.length, ArrowLeft: (i - 1 + items.length) % items.length,
+          Home: 0, End: items.length - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault(); bar.children[next].focus(); set(items[next].key);
+      } }, it.label));
   }
   return { el: bar, set };
 }
@@ -151,8 +168,12 @@ export function tabs(items, active, onChange) {
 export function seg(options, active, onChange) {
   const el = h('div', { class: 'seg' });
   for (const [key, label] of options) {
-    el.appendChild(h('button', { type: 'button', class: key === active ? 'active' : '', onclick: (e) => {
-      for (const b of el.children) b.classList.remove('active');
+    el.appendChild(h('button', { type: 'button', 'aria-pressed': String(key === active), class: key === active ? 'active' : '', onclick: (e) => {
+      for (const b of el.children) {
+        b.classList.remove('active');
+        b.setAttribute('aria-pressed', 'false');
+      }
+      e.currentTarget.setAttribute('aria-pressed', 'true');
       e.currentTarget.classList.add('active');
       onChange(key);
     } }, label));
@@ -213,34 +234,73 @@ export function debounce(fn, ms = 250) {
 }
 
 // generic typeahead bound to an input: fetcher(q) -> [{label, sub, value}]
+let suggestionId = 0;
 export function typeahead(input, fetcher, onPick) {
-  const wrap = h('div', { class: 'search', style: { width: '100%' } });
-  input.parentNode ? input.parentNode.replaceChild(wrap, input) : null;
+  const wrap = h('div', { class: 'search' });
+  input.replaceWith(wrap);
   wrap.appendChild(input);
-  let box = null, items = [], idx = -1;
-  const closeBox = () => { if (box) box.remove(); box = null; idx = -1; };
-  const render = () => {
-    closeBox();
-    if (!items.length) return;
-    box = h('div', { class: 'suggest' }, items.map((it, i) => h('div', {
-      class: `item ${i === idx ? 'active' : ''}`, onmousedown: (e) => { e.preventDefault(); pick(it); } },
+  const id = 'suggestions-' + ++suggestionId;
+  const box = h('div', { class: 'suggest', role: 'listbox', id, hidden: true, 'aria-label': 'Suggestions' });
+  const status = h('span', { class: 'sr-only', role: 'status' });
+  wrap.append(box, status);
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', id);
+  let items = [], idx = -1, version = 0;
+  function close() {
+    version++;
+    box.hidden = true;
+    idx = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    status.textContent = '';
+  }
+  const pick = it => { close(); onPick(it); };
+  function highlight(i) {
+    if (idx >= 0) box.children[idx].setAttribute('aria-selected', 'false');
+    idx = i;
+    const row = box.children[i];
+    row.setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-activedescendant', row.id);
+    row.scrollIntoView({ block: 'nearest' });
+  }
+  const run = debounce(async (q, current) => {
+    if (current !== version) return;
+    let message;
+    try {
+      const rows = await fetcher(q);
+      if (current !== version) return;
+      items = rows;
+      message = items.length ? '' : 'No matches found';
+    } catch {
+      if (current !== version) return;
+      items = []; message = 'Search unavailable. Try again.';
+    }
+    if (current !== version || document.activeElement !== input) return;
+    box.replaceChildren(...items.map((it, i) => h('div', {
+      class: 'item', role: 'option', id: id + '-' + i, 'aria-selected': 'false',
+      onmousedown: e => e.preventDefault(), onclick: () => pick(it) },
       h('span', {}, it.label), it.sub ? h('small', {}, it.sub) : null)));
-    wrap.appendChild(box);
-  };
-  const pick = (it) => { closeBox(); onPick(it); };
-  const run = debounce(async () => {
-    const q = input.value.trim();
-    if (q.length < 2) { items = []; closeBox(); return; }
-    try { items = await fetcher(q); idx = -1; render(); } catch (e) { /* ignore */ }
+    if (message) box.append(h('div', { class: 'search-message', role: 'presentation' }, message));
+    status.textContent = message || items.length + ' suggestions';
+    box.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
   }, 220);
-  input.addEventListener('input', run);
-  input.addEventListener('blur', () => setTimeout(closeBox, 120));
-  input.addEventListener('keydown', (e) => {
-    if (!box) return;
-    if (e.key === 'ArrowDown') { idx = Math.min(items.length - 1, idx + 1); render(); e.preventDefault(); }
-    if (e.key === 'ArrowUp') { idx = Math.max(0, idx - 1); render(); e.preventDefault(); }
-    if (e.key === 'Enter' && idx >= 0) { pick(items[idx]); e.preventDefault(); }
-    if (e.key === 'Escape') closeBox();
+  close();
+  input.addEventListener('input', () => {
+    close();
+    const q = input.value.trim();
+    if (q.length >= 2) run(q, version);
+  });
+  input.addEventListener('blur', close);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { close(); return; }
+    if (box.hidden || !items.length) return;
+    if (e.key === 'ArrowDown') highlight(Math.min(items.length - 1, idx + 1));
+    else if (e.key === 'ArrowUp') highlight(idx < 0 ? items.length - 1 : Math.max(0, idx - 1));
+    else if (e.key === 'Enter' && idx >= 0) pick(items[idx]);
+    else return;
+    e.preventDefault();
   });
   return wrap;
 }

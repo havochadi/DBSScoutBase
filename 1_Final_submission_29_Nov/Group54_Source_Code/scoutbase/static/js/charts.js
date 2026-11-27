@@ -20,7 +20,7 @@ function base(t, extra = {}) {
   Chart.defaults.font.size = 11.5;
   Chart.defaults.color = t.muted;
   return {
-    responsive: true, maintainAspectRatio: false, animation: { duration: 250 },
+    responsive: true, maintainAspectRatio: false, animation: matchMedia('(prefers-reduced-motion: reduce)').matches ? false : { duration: 250 },
     interaction: { mode: 'nearest', intersect: false },
     plugins: {
       legend: { display: false },

@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, clear, fmt, card, table, tile, seg, linkPlayer, linkClub, pageHead, rating, field, spinner } from '../ui.js';
+import { h, clear, fmt, card, table, tile, seg, linkPlayer, linkClub, pageHead, rating, field, spinner, tabs } from '../ui.js';
 import { lines, bars, chartBox } from '../charts.js';
 
 const LEAGUE_NAMES = { GB1: 'Premier League', ES1: 'LaLiga', IT1: 'Serie A', L1: 'Bundesliga', FR1: 'Ligue 1', Other: 'Rest of world' };
@@ -10,21 +10,22 @@ export async function render(root) {
   const seasonSel = h('select', { onchange: () => { season = Number(seasonSel.value); loadSeason(); } },
     [...seasons].reverse().map(s => h('option', { value: s.season_start, selected: s.season_start === season }, fmt.season(s.season_start))));
   const seasonArea = h('div');
-  root.append(
-    pageHead('Transfer market', 'Aggregates, window functions, ordered-set aggregates, GROUPING SETS / CUBE and materialised views over 838,737 transfers and 901,429 valuations.',
-      field('Season', seasonSel)),
-    seasonArea);
-
-  const volCard = (() => {
-    const { wrap, canvas } = chartBox(220);
-    setTimeout(() => bars(canvas, seasons.map(s => String(s.season_start)), [{ label: 'Total fees', data: seasons.map(s => s.total_fees) }],
-      { yFormat: fmt.eur, legend: false, autoSkip: true }), 0);
-    return card('Fee volume by season', { sub: 'recorded fees, all clubs', engine: 'pg' }, wrap);
-  })();
-
+  root.className = 'market-workspace';
+  root.append(pageHead('Transfer market', 'Explore transfer fees, club spending and player valuations.'));
+  const volume = chartBox(220);
+  const volCard = card('Fee volume by season', { sub: 'Recorded fees across all clubs', engine: 'pg' }, volume.wrap);
+  let seasonRequest = 0;
   async function loadSeason() {
     clear(seasonArea).appendChild(spinner());
-    const [ov, spend] = await Promise.all([api.get('/api/market/overview', { season }), api.get('/api/market/spenders', { season, order: 'spent', limit: 12 })]);
+    const current = ++seasonRequest, selected = season;
+    let ov, spend;
+    try {
+      [ov, spend] = await Promise.all([api.get('/api/market/overview', { season: selected }), api.get('/api/market/spenders', { season: selected, order: 'spent', limit: 12 })]);
+    } catch (err) {
+      if (current === seasonRequest) seasonArea.replaceChildren(h('p', { role: 'alert' }, err.message), h('button', { class: 'btn', onclick: loadSeason }, 'Try again'));
+      return;
+    }
+    if (current !== seasonRequest) return;
     const k = ov.kpis;
     const spendOut = h('div');
     const renderSpend = (rows) => clear(spendOut).append(table([
@@ -35,13 +36,13 @@ export async function render(root) {
     const orderSeg = seg([['spent', 'Spent'], ['received', 'Received'], ['net_spend', 'Net spend'], ['net_income', 'Net income']], 'spent',
       async (o) => renderSpend(await api.get('/api/market/spenders', { season, order: o, limit: 12 })));
     clear(seasonArea).append(
-      h('div', { class: 'grid g6', style: { marginBottom: '16px' } },
-        tile('Paid transfers', fmt.num(k.paid_transfers), fmt.season(season), 'pg'),
-        tile('Total fees', fmt.eur(k.total_fees), 'sum(fee)', 'pg'),
-        tile('Average fee', fmt.eur(k.avg_fee), 'avg() FILTER (fee > 0)', 'pg'),
-        tile('Median fee', fmt.eur(k.median_fee), 'percentile_cont(0.5)', 'pg'),
-        tile('Record fee', fmt.eur(k.record_fee), 'max(fee)', 'pg'),
-        tile('Loans', fmt.num(k.loans), 'count(*) FILTER (kind = Loan)', 'pg')),
+      h('div', { class: 'market-numbers' },
+        tile('Paid transfers', fmt.num(k.paid_transfers), null),
+        tile('Total fees', fmt.eur(k.total_fees), null),
+        tile('Average fee', fmt.eur(k.avg_fee), null),
+        tile('Median fee', fmt.eur(k.median_fee), null),
+        tile('Record fee', fmt.eur(k.record_fee), null),
+        tile('Loans', fmt.num(k.loans), null)),
       h('div', { class: 'grid g2' },
         card(`Biggest deals of ${fmt.season(season)}`, { sub: 'served by a partial covering index (fee > 0)', engine: 'pg' }, table([
           { label: 'Player', render: r => linkPlayer(r.player_id, r.player) }, { label: 'From', render: r => linkClub(r.from_club_id, r.from_club) },
@@ -79,8 +80,8 @@ export async function render(root) {
   const groups = ['Goalkeeper', 'Defender', 'Midfield', 'Attack'];
   const ages = [...new Set(curve.map(r => r.age))].sort((a, b) => a - b);
   const { wrap, canvas } = chartBox(280);
-  setTimeout(() => lines(canvas, ages, groups.map(g => ({ label: g, data: ages.map(a => { const r = curve.find(x => x.position_group === g && x.age === a); return r ? r.median_value : null; }) })),
-    { yFormat: fmt.eur, xTitle: 'Age' }), 0);
+  const drawCurve = () => lines(canvas, ages, groups.map(g => ({ label: g, data: ages.map(a => { const r = curve.find(x => x.position_group === g && x.age === a); return r ? r.median_value : null; }) })),
+    { yFormat: fmt.eur, xTitle: 'Age' });
   const curveCard = card('Median market value by age', { sub: 'percentile_cont(0.5) WITHIN GROUP - peak value arrives at 24-27', engine: 'pg' }, wrap);
 
   const pl = (rows, extra) => table([{ label: 'Player', render: r => linkPlayer(r.player_id, r.name) }, { label: 'Age', align: 'r', key: 'age' },
@@ -115,10 +116,23 @@ export async function render(root) {
       { label: 'Club', key: 'club_name' }, { label: 'Expires', render: r => fmt.date(r.contract_expires) },
       { label: 'Value', align: 'r', render: r => fmt.eur(r.market_value_eur) }, { label: 'Rating', align: 'c', render: r => rating(r.rating) }], expiring));
 
-  flowCard.classList.add('span2');
-  root.append(
-    h('div', { style: { height: '16px' } }),
-    h('div', { class: 'grid g3' }, flowCard, volCard),
-    h('div', { style: { height: '16px' } }),
-    h('div', { class: 'grid g2' }, curveCard, momentumCard, dealsCard, roiCard, agentCard, expCard));
+  const volumes = h('div', { class: 'grid g2' }, flowCard, volCard);
+  const values = h('div', { class: 'grid g2' }, momentumCard, curveCard);
+  const targets = h('div', { class: 'grid g2' }, dealsCard, roiCard, expCard, agentCard);
+  const seasonPanel = h('div', {}, h('header', { class: 'section-line' }, h('h2', {}, 'Season overview'), field('Season', seasonSel)), seasonArea);
+  const panels = { season: seasonPanel, flows: volumes, values, targets };
+  const nav = tabs([
+    { key: 'season', label: 'By season' }, { key: 'flows', label: 'Money flows' },
+    { key: 'values', label: 'Player values' }, { key: 'targets', label: 'Scouting targets' },
+  ], 'season', show);
+  function show(key) {
+    for (const [name, panel] of Object.entries(panels)) panel.hidden = key !== name;
+    if (key === 'flows' && !window.Chart.getChart(volume.canvas)) {
+      bars(volume.canvas, seasons.map(s => String(s.season_start)), [{ label: 'Total fees', data: seasons.map(s => s.total_fees) }],
+        { yFormat: fmt.eur, legend: false, autoSkip: true });
+    }
+    if (key === 'values' && !window.Chart.getChart(canvas)) drawCurve();
+  }
+  show('season');
+  root.append(nav.el, ...Object.values(panels));
 }

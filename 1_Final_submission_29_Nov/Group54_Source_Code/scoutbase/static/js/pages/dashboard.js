@@ -1,63 +1,75 @@
 import { api } from '../api.js';
-import { h, fmt, card, tile, table, linkPlayer, linkClub, rating, empty } from '../ui.js';
+import { h, fmt, card, table, linkPlayer, linkClub, seg, empty } from '../ui.js';
+import { icon } from '../icons.js';
 import { squadPitch } from '../squadpitch.js';
 
 export async function render(root) {
-  const [meta, overview, dream, risers, leaders, activity] = await Promise.all([
+  const [meta, overview, dream, risers, leaders, activity, matches] = await Promise.all([
     api.get('/api/meta'),
     api.get('/api/market/overview', { season: 2025 }),
     api.get('/api/market/dream-xi', { formation_id: 1 }),
     api.get('/api/market/momentum', { direction: 'up', limit: 8 }),
     api.get('/api/leaders', { metric: 'xg', limit: 8 }),
     api.get('/api/activity', { limit: 10 }),
+    api.get('/api/matches', { competition: 'WC2022' }).catch(() => null),
   ]);
   const pgRows = meta.postgres.rows, docs = meta.mongodb.documents;
 
-  root.append(
-    h('div', { class: 'page-head' },
-      h('div', {},
-        h('h1', {}, 'Football scouting, powered by two databases'),
-        h('p', {}, 'Transfermarkt careers, market values and transfers live in ',
-          h('b', {}, 'PostgreSQL'), ' (relational, constrained, transactional). StatsBomb match events, player style profiles and scouting reports live in ',
-          h('b', {}, 'MongoDB'), ' (flexible documents, aggregation, geospatial). Open ',
-          h('b', {}, 'Under the hood'), ' on any page to see every query that ran.')),
-      h('div', { class: 'actions' },
-        h('a', { class: 'btn primary', href: '#/squads' }, 'Build a squad'),
-        h('a', { class: 'btn', href: '#/matches' }, 'Match centre'))),
-    h('div', { class: 'grid g6', style: { marginBottom: '16px' } },
-      tile('Players', fmt.compact(pgRows.players), 'profiles with careers', 'pg'),
-      tile('Transfers', fmt.compact(pgRows.transfers), 'moves since 1950', 'pg'),
-      tile('Market valuations', fmt.compact(pgRows.market_valuations), 'partitioned time series', 'pg'),
-      tile('Season stat lines', fmt.compact(pgRows.player_season_stats), 'player × club × competition', 'pg'),
-      tile('Match events', fmt.compact(docs.events), '233 matches, 5 tournaments', 'mongo'),
-      tile('Style profiles', fmt.compact(docs.player_profiles), 'per-90 vectors + percentiles', 'mongo')),
-  );
+  root.className = 'dashboard';
+  const lineup = h('dialog', { class: 'lineup-dialog', 'aria-labelledby': 'lineup-title' });
+  const closeLineup = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close lineup',
+    onclick: () => lineup.close() }, icon('close'));
+  lineup.append(h('div', { class: 'tools-head' }, h('div', {}, h('small', {}, '4–3–3'), h('h2', { id: 'lineup-title' }, 'Starting XI')), closeLineup),
+    dream.length ? squadPitch(dream, { showChem: false, onSlot: sl => {
+      lineup.close(); location.hash = '#/player/' + sl.player_id;
+    } }) : empty('No lineup available.'),
+    h('a', { class: 'panel-link', href: '#/squads', onclick: () => lineup.close() }, 'Open squad builder', icon('arrow', 15)));
+  const openLineup = () => { lineup.showModal(); closeLineup.focus(); };
+  const money = fmt.eur(dream.reduce((total, p) => total + Number(p.market_value_eur || 0), 0));
+  const ratings = dream.filter(p => p.rating != null);
+  const mean = ratings.length ? fmt.num(ratings.reduce((total, p) => total + Number(p.rating), 0) / ratings.length, 1) : '–';
+  const feature = h('article', { class: 'lineup-feature' },
+    h('img', { class: 'feature-photo', src: 'img/corner-flag.webp', alt: '', fetchpriority: 'high' }),
+    h('div', { class: 'feature-content' },
+      h('span', { class: 'formation-tag' }, icon('matches', 16), 'Formation 4–3–3'),
+      h('h2', {}, 'Dream XI'),
+      h('p', {}, 'The highest-rated player in each position.'),
+      h('div', { class: 'feature-facts' },
+        h('div', {}, h('b', {}, mean), h('small', {}, 'Average rating')),
+        h('div', {}, h('b', {}, money), h('small', {}, 'Squad value'))),
+      h('button', { class: 'feature-action', type: 'button', 'aria-haspopup': 'dialog', onclick: openLineup }, 'See starting XI', icon('arrow', 17))));
+  root.append(h('header', { class: 'edition-head' }, h('h1', {}, 'Scouting room'),
+    h('span', { class: 'edition-date' }, icon('calendar', 16), 'Data as of ' + fmt.date(meta.data_as_of))), lineup);
 
-  const dreamCard = card('Dream XI', { sub: 'Highest Scoutbase Rating per position (4-3-3)', engine: 'pg',
-    right: h('a', { class: 'btn sm', href: '#/squads' }, 'Build your own') },
-    h('div', { style: { maxWidth: '420px', margin: '0 auto' } }, squadPitch(dream.map(d => ({ ...d, is_starter: true })), { showChem: false })),
-    h('p', { class: 'muted', style: { fontSize: '12px', marginBottom: 0 } },
-      'One SQL query: slots grouped into arrays per role, row_number() over each role, matched by array position.'));
-
-  const deals = card('Biggest deals of 2025/26', { engine: 'pg', right: h('a', { class: 'btn sm ghost', href: '#/market' }, 'Transfer market →') },
-    table([
-      { label: 'Player', render: r => linkPlayer(r.player_id, r.player) },
-      { label: 'From', render: r => linkClub(r.from_club_id, r.from_club) },
-      { label: 'To', render: r => linkClub(r.to_club_id, r.to_club) },
-      { label: 'Fee', align: 'r', render: r => fmt.eur(r.fee_eur) },
-    ], overview.top_transfers.slice(0, 8)),
-    h('div', { class: 'row', style: { marginTop: '10px', gap: '18px' } },
-      h('span', { class: 'muted' }, `${fmt.num(overview.kpis.paid_transfers)} paid transfers`),
-      h('span', { class: 'muted' }, `${fmt.eur(overview.kpis.total_fees)} in fees`),
-      h('span', { class: 'muted' }, `median ${fmt.eur(overview.kpis.median_fee)}`)));
-
-  const risersCard = card('Rising fastest', { sub: 'least-squares value slope, last 18 months', engine: 'pg' },
-    table([
-      { label: 'Player', render: r => linkPlayer(r.player_id, r.name) },
-      { label: 'Age', align: 'r', key: 'age' },
-      { label: 'Value', align: 'r', render: r => fmt.eur(r.market_value_eur) },
-      { label: '/ month', align: 'r', render: r => h('span', { class: 'delta-up' }, '+' + fmt.eur(r.eur_per_month)) },
-    ], risers));
+  const rankOut = h('div', { class: 'rank-output' });
+  function showRank(key) {
+    const deals = key === 'deals';
+    const rows = deals ? overview.top_transfers.slice(0, 8) : risers;
+    const value = r => Number(deals ? r.fee_eur : r.eur_per_month);
+    const peak = Math.max(1, ...rows.map(value));
+    rankOut.classList.remove('expanded');
+    rankOut.replaceChildren(h('div', { class: 'rank-caption' },
+      deals ? '2025/26 transfer fees' : 'Monthly value growth over the last 18 months',
+      h('span', {}, deals ? 'Fee' : 'Growth / month')),
+      rows.length ? h('ol', { class: 'rank-list' }, rows.map((r, i) => h('li', {},
+        h('span', { class: 'rank-index' }, String(i + 1).padStart(2, '0')),
+        h('div', { class: 'rank-person' }, linkPlayer(r.player_id, deals ? r.player : r.name),
+          h('small', {}, deals ? [linkClub(r.from_club_id, r.from_club), ' → ', linkClub(r.to_club_id, r.to_club)] : r.club_name)),
+        h('div', { class: 'rank-value' }, h('b', {}, (deals ? '' : '+') + fmt.eur(value(r))),
+          h('span', { class: 'rank-track', 'aria-hidden': 'true' },
+            h('i', { style: { width: Math.min(100, Math.max(0, value(r) * 100 / peak)) + '%' } })))))) : empty('No players in this ranking.'),
+      rows.length > 4 ? h('button', { class: 'ranking-toggle', type: 'button', 'aria-expanded': 'false',
+        onclick: e => {
+          const expanded = rankOut.classList.toggle('expanded');
+          e.currentTarget.textContent = expanded ? 'Show top four' : 'Show all ' + rows.length;
+          e.currentTarget.setAttribute('aria-expanded', String(expanded));
+        } }, 'Show all ' + rows.length) : null,
+      deals ? h('small', { class: 'rank-summary' }, fmt.num(overview.kpis.paid_transfers) + ' paid transfers · ' +
+        fmt.eur(overview.kpis.total_fees) + ' in fees · ' + fmt.eur(overview.kpis.median_fee) + ' median fee') : '');
+  }
+  showRank('deals');
+  const marketCard = card('Transfer radar', { class: 'market-card', right: seg([['deals', 'Deals'], ['risers', 'Risers']], 'deals', showRank) }, rankOut,
+    h('a', { class: 'panel-link', href: '#/market' }, 'Open transfer market', icon('arrow', 15)));
 
   const leadersCard = card('Expected goals leaders', { sub: 'all five tournaments', engine: 'mongo',
     right: h('a', { class: 'btn sm ghost', href: '#/leaders' }, 'Leaderboards →') },
@@ -68,7 +80,7 @@ export async function render(root) {
       { label: 'Mins', align: 'r', render: r => fmt.num(r.minutes) },
     ], leaders));
 
-  const feed = card('Live activity', { sub: 'capped collection (fixed-size, insertion order)', engine: 'mongo' },
+  const feed = card('Recent activity', { sub: 'Latest actions in your workspace', engine: 'mongo' },
     activity.length ? h('div', {}, activity.map(a => h('div', { class: 'row', style: { padding: '6px 0', borderBottom: '1px solid var(--line)' } },
       h('span', { class: 'pill' }, a.action), h('span', {}, a.user || 'system'),
       a.details && a.details.player ? h('span', { class: 'muted' }, a.details.player) : null,
@@ -87,10 +99,28 @@ export async function render(root) {
       { need: 'Scouting reports that evolve', e: 'mongo', why: 'Embedded arrays, text index, atomic $push/$slice' },
     ]));
 
-  deals.classList.add('span2');
+  const archive = h('section', { class: 'match-archive', 'aria-labelledby': 'archive-title' },
+    h('header', { class: 'section-line' },
+      h('div', {}, h('h2', { id: 'archive-title' }, 'Match archive'), h('span', {}, 'World Cup 2022')),
+      h('a', { href: '#/matches', class: 'panel-link' }, 'Match centre', icon('arrow', 15))));
+  if (matches?.length) {
+    const flags = { Argentina: '🇦🇷', Croatia: '🇭🇷', France: '🇫🇷', Morocco: '🇲🇦' };
+    const team = t => h('span', { class: 'score-team' },
+      h('span', { 'aria-hidden': 'true' }, flags[t.name] || ''), t.name, h('b', {}, t.score));
+    archive.append(h('div', { class: 'score-strip' }, matches.slice(0, 4).map(m => h('a', { href: '#/match/' + m._id },
+      h('small', {}, m.stage, m.tags?.includes('penalties') ? ' · penalties' : ''),
+      team(m.home), team(m.away), h('time', { datetime: m.date }, fmt.date(m.date))))));
+  } else archive.append(empty(matches ? 'No archived matches.' : 'Match results are unavailable.'));
+
+  const metric = (label, count, href) => h('a', { class: 'coverage-stat', href }, h('b', {}, fmt.num(count)), label, icon('outward', 13));
   root.append(
-    h('div', { class: 'grid g3' }, dreamCard, deals),
-    h('div', { style: { height: '16px' } }),
-    h('div', { class: 'grid g3' }, risersCard, leadersCard, feed),
-    h('div', { style: { height: '16px' } }), split);
+    h('div', { class: 'front-page' }, feature, marketCard), archive,
+    h('div', { class: 'grid g2' }, leadersCard, feed),
+    h('details', { class: 'coverage' },
+      h('summary', {}, 'Data coverage and database design'),
+      h('div', { class: 'coverage-stats' },
+        metric('Player profiles', pgRows.players, '#/players'), metric('Transfers', pgRows.transfers, '#/market'),
+        metric('Match events', docs.events, '#/matches'), metric('Style profiles', docs.player_profiles, '#/leaders')),
+      h('p', { class: 'muted' }, fmt.num(pgRows.market_valuations) + ' market valuations · ' +
+        fmt.num(pgRows.player_season_stats) + ' season stat lines · ' + fmt.num(docs.matches) + ' matches'), split));
 }
