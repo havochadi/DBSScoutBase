@@ -93,7 +93,8 @@ small, .muted { color: var(--muted); }
   border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 16px 12px;
 }
 .brand { display: flex; gap: 10px; align-items: center; padding: 4px 8px 18px; }
-.brand b { display: block; font-size: 17px; letter-spacing: -.02em; }
+.brand b { display: block; font-size: 17px; letter-spacing: -.03em; }
+.brand b span { color: var(--brand); }
 .brand small { display: block; font-size: 11px; margin-top: -2px; }
 nav .group { margin: 14px 0 4px; padding: 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em;
   text-transform: uppercase; color: var(--muted); }
