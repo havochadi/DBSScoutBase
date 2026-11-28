@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import MBAPPE, data
+from tests.conftest import MBAPPE
 from benchmarks import workloads as W
 
 
@@ -46,12 +46,6 @@ def test_pass_network_identical(pg_admin, mdb):
         {"$group": {"_id": {"a": "$player.id", "b": "$pass.recipient.id"}, "n": {"$sum": 1}}},
         {"$match": {"n": {"$gte": 3}}}])}
     assert pg_rows == mg_rows and pg_rows
-
-
-def test_graph_reachability_identical(client):
-    d = data(client.get(f"/api/insights/network/{MBAPPE}?depth=2"))
-    assert d["postgres"]["reachable"] == d["mongodb"]["reachable"] > 0
-    assert d["postgres"]["by_depth"] == d["mongodb"]["by_depth"]
 
 
 def test_player_documents_match_relational_source(pg_admin, mdb):

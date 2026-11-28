@@ -83,9 +83,6 @@ def create_collections(db) -> None:
     apply_validators(db)
     existing = set(db.list_collection_names())
     # written by least-privilege accounts, which may insert but not create collections
-    if "benchmark_runs" not in existing:
-        db.create_collection("benchmark_runs")
-        db.benchmark_runs.create_index([("workload", 1), ("ts", -1)], name="workload_ts")
     if "sync_state" not in existing:
         db.create_collection("sync_state")
 
@@ -289,8 +286,10 @@ def build_teammate_graph(db, conn) -> int:
 
 def seed_reports(db, conn) -> int:
     """Seed auto-generated scouting report *drafts* (clearly labelled source='auto-draft')."""
-    users = dict(conn.execute("SELECT username::text, user_id FROM app_users"))
-    scout = {"user_id": users.get("scout", 3), "username": "scout"}
+    users = {r[0]: r[1:] for r in conn.execute(
+        "SELECT username::text, user_id, CASE WHEN club_verified THEN club_id END FROM app_users")}
+    uid, club = users.get("scout", (3, None))
+    scout = {"user_id": uid, "username": "scout", "club_id": club}
     profiles = list(db.player_profiles.find({"tm_id": {"$ne": None}, "pct": {"$exists": True},
                                              "minutes": {"$gte": 450}}).sort("minutes", -1).limit(80))
     now = datetime.now(timezone.utc)

@@ -53,6 +53,7 @@ class Principal:
     user_id: int | None = None
     username: str | None = None
     role: str = "anonymous"
+    club_id: int | None = None          # the club whose recruitment staff this user is (verified)
 
 
 class PG:

@@ -62,13 +62,15 @@ class ValuationIn(BaseModel):
     value_eur: int = Field(ge=0, le=500_000_000)
 
 
-def _squads_flagged(db, player_id: int) -> int:
-    """Squads in which this player now breaks a rule (club limit, position) - a transfer or a
-    position change is allowed, but the squads it affects are flagged, never silently invalid."""
-    return db.val("""SELECT count(*) FROM squad_players sp
-                     WHERE sp.player_id = %(p)s
-                       AND EXISTS (SELECT 1 FROM squad_violations(sp.squad_id) v WHERE v.player_id = %(p)s)""",
-                  {"p": player_id}, label="squads this change pushed into a rule violation")
+def _plans_flagged(db, player_id: int) -> int:
+    """Transfer plans this change made wrong (a planned squad player sold, a target's position
+    changed...). A transfer or an edit is allowed, but the plans it affects are flagged, never
+    silently changed."""
+    return db.val("""SELECT count(*) FROM transfer_plans tp
+                     WHERE (EXISTS (SELECT 1 FROM plan_slots ps WHERE ps.plan_id = tp.plan_id AND ps.player_id = %(p)s)
+                            OR EXISTS (SELECT 1 FROM plan_departures d WHERE d.plan_id = tp.plan_id AND d.player_id = %(p)s))
+                       AND EXISTS (SELECT 1 FROM plan_violations(tp.plan_id) v WHERE v.player_id = %(p)s)""",
+                  {"p": player_id}, label="transfer plans this change made wrong (plan_violations())")
 
 
 @router.post("/players", status_code=201)
@@ -91,7 +93,7 @@ def create_player(body: PlayerIn, user: Principal = Depends(admin_only),
                 (pid, body.nationality_id), label="insert primary citizenship")
         db.exec("INSERT INTO market_valuations (player_id, valuation_date, value_eur) VALUES (%s, data_as_of(), %s)",
                 (pid, body.market_value_eur), label="insert valuation (trigger syncs players.market_value_eur)")
-        activity.queue(db, user, "player-created", public=True, player_id=pid, name=body.name)
+        activity.queue(db, user, "player-created", audience="public", player_id=pid, name=body.name)
         out = {"player_id": pid}
         idempotency.store(db, key, out)
     sync.kick()
@@ -112,10 +114,10 @@ def update_player(player_id: int, body: PlayerPatch, user: Principal = Depends(a
                     label="update player (audited by trigger)")
         if not n:
             raise HTTPException(404, "Player not found")
-        activity.queue(db, user, "player-updated", public=True, player_id=player_id, fields=list(fields))
-        flagged = _squads_flagged(db, player_id)
+        activity.queue(db, user, "player-updated", audience="public", player_id=player_id, fields=list(fields))
+        flagged = _plans_flagged(db, player_id)
     sync.kick()
-    return ok({"player_id": player_id, "updated": list(fields), "squads_flagged": flagged})
+    return ok({"player_id": player_id, "updated": list(fields), "plans_flagged": flagged})
 
 
 @router.get("/players/{player_id}/dependents")
@@ -130,8 +132,10 @@ def dependents(player_id: int, user: Principal = Depends(admin_only)):
                    (SELECT count(*) FROM injuries WHERE player_id = %(p)s)             AS injuries,
                    (SELECT count(*) FROM teammate_links WHERE %(p)s IN (player_id, teammate_id)) AS teammate_links,
                    (SELECT count(*) FROM player_citizenships WHERE player_id = %(p)s)  AS citizenships,
-                   (SELECT count(*) FROM squad_players WHERE player_id = %(p)s)        AS squad_places,
-                   (SELECT count(*) FROM watchlist WHERE player_id = %(p)s)            AS watchlist_entries""",
+                   (SELECT count(*) FROM plan_slots WHERE player_id = %(p)s)           AS plan_places,
+                   (SELECT count(*) FROM plan_departures WHERE player_id = %(p)s)      AS plan_departures,
+                   (SELECT count(*) FROM targets WHERE player_id = %(p)s)              AS shortlist_entries,
+                   (SELECT count(*) FROM ai_valuations WHERE player_id = %(p)s)        AS ai_valuations""",
                      {"p": player_id}, label="rows that ON DELETE CASCADE would remove")
     return ok(row)
 
@@ -143,7 +147,7 @@ def delete_player(player_id: int, user: Principal = Depends(admin_only)):
                     label="delete player (cascades to 9 child tables; MongoDB follows via the outbox)")
         if not n:
             raise HTTPException(404, "Player not found")
-        activity.queue(db, user, "player-deleted", public=True, player_id=player_id)
+        activity.queue(db, user, "player-deleted", audience="public", player_id=player_id)
     sync.kick()
     return ok({"deleted": player_id})
 
@@ -166,9 +170,9 @@ def record_transfer(body: TransferIn, user: Principal = Depends(admin_only)):
                       body.new_value_eur),
                      label="record_transfer(): row lock + transfer + spells + player + valuation, atomically")
         row = db.one("SELECT * FROM v_transfer_feed WHERE transfer_id = %s", (tid,), label="new transfer")
-        activity.queue(db, user, "transfer-recorded", public=True, transfer_id=tid, player=row["player_name"],
+        activity.queue(db, user, "transfer-recorded", audience="public", transfer_id=tid, player=row["player_name"],
                        to=row["to_club"], fee=body.fee_eur)
-        row["squads_flagged"] = _squads_flagged(db, body.player_id)
+        row["plans_flagged"] = _plans_flagged(db, body.player_id)
     sync.kick()
     return ok(row)
 
@@ -195,7 +199,7 @@ def add_valuation(body: ValuationIn, user: Principal = Depends(admin_only)):
 def refresh(user: Principal = Depends(admin_only)):
     with pg(user, timeout_ms=120000) as db:
         db.exec("CALL refresh_analytics()", label="REFRESH MATERIALIZED VIEW CONCURRENTLY x3")
-    return ok({"refreshed": ["mv_player_ratings", "mv_club_finances", "mv_value_momentum"]})
+    return ok({"refreshed": ["mv_player_ratings", "mv_value_momentum"]})
 
 
 @router.get("/audit")
@@ -261,7 +265,9 @@ EXPLAINS = {
                        "ORDER BY fee_eur DESC LIMIT 15", ()),
     "time_machine": ("GiST range index: squad on a date",
                      "SELECT player_id FROM player_club_spells WHERE club_id = 131 AND during @> DATE '2015-06-06'", ()),
-    "rls_squads": ("Row-level security predicate injected into the plan", "SELECT * FROM squads", ()),
+    "rls_plans": ("Row-level security predicate injected into the plan", "SELECT * FROM transfer_plans", ()),
+    "target_finder": ("Target finder: index scans per eligible position",
+                      "SELECT * FROM recruitment_targets(762, 'GK', 40000000, NULL, 30)", ()),
 }
 
 

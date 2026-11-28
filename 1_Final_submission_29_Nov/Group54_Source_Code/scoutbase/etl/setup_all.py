@@ -4,7 +4,8 @@
     python -m etl.setup_all --fresh    # re-download raw data and re-run cleaning/transforms first
 
 Steps: [download] -> [clean Transfermarkt] -> [transform StatsBomb] -> load PostgreSQL
-       -> link players (entity resolution) -> load MongoDB -> load bench copy -> seed demo data
+       -> link players (entity resolution) -> load MongoDB -> load bench copy
+       -> train the AI fair-value model -> seed the demo recruitment story
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import time
 from app.config import ROOT
 from etl import (clean_transfermarkt, download, link_players, load_bench, load_mongo, load_postgres, seed_demo,
                  transform_statsbomb)
+from ml import train as ml_train
 
 PROCESSED = ROOT / "data" / "processed"
 
@@ -31,23 +33,25 @@ def main(argv=None) -> int:
     need_tm = args.fresh or not (PROCESSED / "pg" / "players.csv.gz").exists()
     need_sb = args.fresh or not (PROCESSED / "mongo" / "events.jsonl.gz").exists()
     if need_tm or need_sb:
-        banner("1/8  Download raw datasets")
+        banner("1/9  Download raw datasets")
         download.main(["--only", "tm"] if not need_sb else (["--only", "sb"] if not need_tm else []))
     if need_tm:
-        banner("2/8  Clean Transfermarkt data")
+        banner("2/9  Clean Transfermarkt data")
         clean_transfermarkt.main()
     if need_sb:
-        banner("3/8  Transform StatsBomb data")
+        banner("3/9  Transform StatsBomb data")
         transform_statsbomb.main()
-    banner("4/8  Load PostgreSQL")
+    banner("4/9  Load PostgreSQL")
     load_postgres.main(["--reset"])
-    banner("5/8  Link StatsBomb <-> Transfermarkt players")
+    banner("5/9  Link StatsBomb <-> Transfermarkt players")
     link_players.main()
-    banner("6/8  Load MongoDB")
+    banner("6/9  Load MongoDB")
     load_mongo.main(["--reset"])
-    banner("7/8  Load relational copy of events (benchmark schema)")
+    banner("7/9  Load relational copy of events (benchmark schema)")
     load_bench.main()
-    banner("8/8  Seed demo squads and watchlist")
+    banner("8/9  Train the AI fair-value model (cross-validated; predictions -> PostgreSQL, model card -> MongoDB)")
+    ml_train.main([])
+    banner("9/9  Seed the demo recruitment story (shortlist, transfer plan)")
     seed_demo.main()
     print(f"\nAll done in {(time.time() - t0) / 60:.1f} minutes.  Start the app with:  python -m app")
     return 0

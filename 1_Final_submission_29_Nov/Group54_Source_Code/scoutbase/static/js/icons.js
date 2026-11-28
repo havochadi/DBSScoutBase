@@ -25,6 +25,13 @@ const paths = {
   calendar: 'M4 5h16v16H4z M8 3v4m8-4v4 M4 10h16',
   trend: 'M3 17l6-6 4 3 8-9 M15 5h6v6',
   layers: 'M12 2l10 5-10 5L2 7z M2 12l10 5 10-5 M2 17l10 5 10-5',
+  audit: 'M9 4h6v3H9z M7 5H5v16h14V5h-2 M8 12l2 2 4-4 M8 17h8',
+  target: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0 M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0',
+  pipeline: 'M3 4h5v16H3z M10 4h5v11h-5z M17 4h4v7h-4z',
+  ai: 'M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z',
+  money: 'M3 6h18v12H3z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M6 9v6 M18 9v6',
+  up: 'M12 19V5 M6 11l6-6 6 6',
+  down: 'M12 5v14 M6 13l6 6 6-6',
 };
 export function icon(name, size = 18) {
   return s('svg', { class: 'icon', viewBox: '0 0 24 24', width: size, height: size,

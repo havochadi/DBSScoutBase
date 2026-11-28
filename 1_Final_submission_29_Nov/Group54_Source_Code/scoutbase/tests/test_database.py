@@ -118,11 +118,6 @@ def test_record_transfer_function_is_atomic(pg_admin):
     assert open_spell[0] == REAL_MADRID
 
 
-def test_recursive_teammate_path(pg_admin):
-    path = pg_admin.execute("SELECT teammate_path(%s, %s)", (937958, 8198)).fetchone()[0]
-    assert path[0] == 937958 and path[-1] == 8198 and 3 <= len(path) <= 7
-
-
 def test_ratings_materialised_view_range(pg_admin):
     lo, hi = pg_admin.execute("SELECT min(rating), max(rating) FROM mv_player_ratings").fetchone()
     assert 40 <= lo <= hi <= 99
@@ -140,17 +135,38 @@ def test_app_role_cannot_bypass_admin_only_tables(pg_app):
         pg_app.execute("INSERT INTO clubs (club_id, name) VALUES (999999999, 'Hackers FC')")
 
 
-def test_row_level_security_filters_squads(pg_app):
-    pg_app.execute("SELECT set_config('app.user_id', '2', true), set_config('app.role', 'manager', true)")
-    as_manager = {r[0] for r in pg_app.execute("SELECT name FROM squads")}
+def _as(pg_app, username, role):
     pg_app.rollback()
-    pg_app.execute("SELECT set_config('app.user_id', '3', true), set_config('app.role', 'scout', true)")
-    as_scout = {r[0] for r in pg_app.execute("SELECT name FROM squads")}
-    assert "U21 Wonderkids" in as_scout and "U21 Wonderkids" not in as_manager      # scout's private squad
+    pg_app.execute("SELECT set_config('app.user_id', (SELECT user_id::text FROM app_users WHERE username = %s), true),"
+                   " set_config('app.role', %s, true)", (username, role))
+
+
+def test_row_level_security_is_scoped_to_the_club(pg_app):
+    """The same queries, no WHERE clause: each person sees their own club's recruitment data."""
+    def visible(sql):
+        return {r[0] for r in pg_app.execute(sql)}
+    _as(pg_app, "manager", "manager")
+    mgr = (visible("SELECT club_id FROM targets"), visible("SELECT name FROM transfer_plans"))
+    _as(pg_app, "scout", "scout")
+    sc = (visible("SELECT club_id FROM targets"), visible("SELECT name FROM transfer_plans"))
+    _as(pg_app, "rival", "manager")
+    rv = (visible("SELECT club_id FROM targets"), visible("SELECT name FROM transfer_plans"))
+    _as(pg_app, "admin", "admin")
+    adm = (visible("SELECT club_id FROM targets"), visible("SELECT name FROM transfer_plans"))
+    assert mgr[0] == sc[0] == {762} and rv[0] == {405}            # the seeded shortlists
+    assert "Summer 2026 - plan A" in mgr[1] and "Summer 2026 - plan A" in sc[1]   # shared with colleagues
+    assert "Summer 2026 - plan A" not in rv[1]                    # ... never with another club
+    assert mgr[0] | rv[0] <= adm[0] and mgr[1] <= adm[1]
+
+
+def test_users_cannot_change_their_own_club(pg_app):
+    _as(pg_app, "scout", "scout")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        pg_app.execute("UPDATE app_users SET club_id = 405, club_verified = true WHERE user_id = app_user_id()")
     pg_app.rollback()
-    pg_app.execute("SELECT set_config('app.user_id', '1', true), set_config('app.role', 'admin', true)")
-    as_admin = {r[0] for r in pg_app.execute("SELECT name FROM squads")}
-    assert as_manager | as_scout <= as_admin
+    _as(pg_app, "scout", "scout")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        pg_app.execute("SELECT set_user_club(app_user_id(), 405)")
 
 
 def test_authenticate_function_verifies_bcrypt(pg_app):

@@ -10,7 +10,8 @@ scouting reports). Triggers queue every change in the same transaction as the ch
   * the player's teammate_graph node is rebuilt from teammate_links, or removed when no links remain;
   * a deleted player's tm_id references are cleared everywhere, and scouting reports about the
     player are KEPT with player.deleted_at set - synchronisation never deletes user-written content;
-  * activity entries queued by the API are delivered to the capped activity_feed.
+  * activity entries queued by the API are delivered to the capped activity_feed;
+  * the changed players' AI valuations (ai_valuations) are re-scored with the trained model.
 
 Every step is idempotent (replace/delete by _id; an activity entry's _id is its outbox id), so a
 crash between the MongoDB writes and marking the rows processed only causes a harmless retry.
@@ -90,6 +91,18 @@ def clear_references(mdb, gone: list[int], now: datetime) -> None:
                                      {"$set": {"player.deleted_at": now}})
 
 
+def rescore(conn, ids: list[int]) -> None:
+    """Refresh the AI valuations of changed players with the trained model (ml/model.py).
+    Best-effort inside a savepoint: a scoring problem must never hold up synchronisation, and
+    the valuation simply stays as it was until the next training run."""
+    try:
+        from ml import model
+        with conn.transaction():
+            model.rescore(conn, ids)
+    except Exception:  # noqa: BLE001
+        log.exception("sync: AI re-scoring failed for %d player(s)", len(ids))
+
+
 def deliver_activity(mdb, rows: list[dict]) -> None:
     docs = [{"_id": r["outbox_id"], "ts": r["created_at"], **r["payload"]} for r in rows]
     try:
@@ -119,6 +132,7 @@ def drain(conn, mdb, limit: int = 500) -> int:
             players = sorted({r["entity_id"] for r in rows if r["topic"] == "player"})
             if players:
                 sync_players(conn, mdb, players, now)
+                rescore(conn, players)
             activity = [r for r in rows if r["topic"] == "activity"]
             if activity:
                 deliver_activity(mdb, activity)

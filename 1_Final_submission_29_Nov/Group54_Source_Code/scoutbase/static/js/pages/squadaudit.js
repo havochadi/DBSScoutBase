@@ -1,0 +1,116 @@
+// Squad audit: what the club has, where it is weak against its own league, and who to sell.
+import { api, auth } from '../api.js';
+import { h, fmt, card, table, tile, rating, linkPlayer, typeahead, avatar } from '../ui.js';
+import { scatter, bars, chartBox } from '../charts.js';
+import { icon } from '../icons.js';
+import { routeParams } from '../app.js';
+import { verdictChip, contractText, demoLogin, ROLE_LABEL } from '../recruit.js';
+
+export async function render(root) {
+  const params = routeParams();
+  const club = params.club ? Number(params.club) : (auth.user && auth.user.club_id);
+  if (!club) {
+    root.append(clubPrompt('Audit a squad', 'Pick any club to audit, or sign in as its manager.'));
+    return;
+  }
+  const [squad, needs, sells] = await Promise.all([
+    api.get('/api/club/squad', { club }), api.get('/api/club/needs', { club }), api.get('/api/club/sell-candidates', { club }),
+  ]);
+  const own = auth.user && auth.user.club_id === club;
+  const c = squad.club, s = squad.summary;
+  const first = squad.players.filter(p => !p.loaned_out_to);
+
+  root.append(
+    h('div', { class: 'page-head' },
+      h('div', {}, h('small', { class: 'eyebrow' }, own ? 'Your club' : 'Squad audit'),
+        h('h1', {}, c.name), h('p', {}, `${c.league_name || 'No league'}${c.country ? ' · ' + c.country : ''} · `,
+          'Every player under contract, judged on what decides a recruitment plan: age, contract, minutes, fitness and value.')),
+      h('div', { class: 'actions' }, switchClub(), h('a', { class: 'btn primary', href: `#/recruit${own ? '' : '?club=' + club}` }, icon('target', 16), 'Find targets'))),
+    h('div', { class: 'grid g6', style: { marginBottom: '16px' } },
+      tile('Squad value', fmt.eur(s.squad_value_eur), `${s.first_team} first-team players`, 'pg'),
+      tile('AI fair value', fmt.eur(s.ai_value_eur), 'model estimate, same players', 'pg'),
+      tile('Average age', fmt.num(s.avg_age, 1), `${fmt.num(s.avg_age_weighted, 1)} weighted by starts`, 'pg'),
+      tile('Contracts ≤ 12 months', s.expiring_12m, 'leave for free unless renewed or sold', 'pg'),
+      tile('Aged 31+', s.over_31, 'first-team players', 'pg'),
+      tile('Currently injured', s.injured, `${s.loaned_out} out on loan`, 'pg')),
+  );
+
+  // ---------------------------------------------------------------- needs
+  const top = needs.slice(0, 10);
+  root.append(card('Where the squad is weakest', {
+    sub: 'club_needs(): each role against a top-quarter side in the same league (window functions + percentile_disc)', engine: 'pg' },
+  h('div', { class: 'needs' }, top.map(n => h('div', { class: `need ${n.need_score >= 30 ? 'hot' : n.need_score >= 15 ? 'warm' : ''}` },
+    h('div', { class: 'need-head' },
+      h('b', {}, n.label), h('span', { class: 'need-score', title: 'Need score 0-100' }, n.need_score)),
+    h('div', { class: 'bar-meter' }, h('i', { style: { width: `${Math.min(100, n.need_score)}%` } })),
+    h('div', { class: 'need-meta' },
+      n.best_name ? h('span', {}, 'Best: ', linkPlayer(n.best_player_id, n.best_name), ' ', rating(n.best_rating)) : h('span', {}, 'No natural option'),
+      h('span', { class: 'muted' }, `league benchmark ${n.benchmark ?? '–'} · depth ${n.depth}`)),
+    n.reasons.length ? h('ul', { class: 'reasons' }, n.reasons.map(r => h('li', {}, r))) : h('p', { class: 'muted' }, 'Well covered.'),
+    n.need_score >= 10 ? h('a', { class: 'panel-link', href: `#/recruit?role=${n.role_code}${own ? '' : '&club=' + club}` },
+      `Find ${/^[aeiou]/i.test(ROLE_LABEL[n.role_code]) ? 'an' : 'a'} ${ROLE_LABEL[n.role_code].toLowerCase()}`, icon('arrow', 14)) : null)))));
+
+  // ---------------------------------------------------------------- age profile + contracts
+  const ageBox = chartBox(300), contractBox = chartBox(300);
+  const groups = { Goalkeeper: 'Goalkeepers', Defender: 'Defenders', Midfield: 'Midfielders', Attack: 'Forwards' };
+  root.append(h('div', { class: 'grid g2', style: { marginTop: '16px' } },
+    card('Age profile', { sub: 'Age vs starts last season; the shaded band is a footballer’s peak (24–29). Click a dot to open the player.', engine: 'pg' }, ageBox.wrap),
+    card('When contracts run out', { sub: 'Market value by contract end year: value that walks out for free if nothing is done', engine: 'pg' }, contractBox.wrap)));
+  setTimeout(() => {
+    scatter(ageBox.canvas, Object.entries(groups).map(([g, label]) => ({
+      label, points: first.filter(p => p.position_group === g).map(p => ({
+        x: p.age, y: p.starts_last, r: 4 + Math.sqrt((p.market_value_eur || 0) / 1e6) * 0.8, id: p.player_id,
+        label: `${p.name} (${p.age}) · ${p.starts_last} starts · ${fmt.eur(p.market_value_eur)}`,
+      })) })), { xTitle: 'Age', yTitle: 'Starts last season', band: { from: 24, to: 29, label: 'peak years' },
+      onClick: (pt) => { location.hash = `#/player/${pt.id}`; } });
+    const years = {};
+    for (const p of first) {
+      const y = p.contract_expires ? new Date(p.contract_expires).getFullYear() : 'unknown';
+      years[y] = (years[y] || 0) + Number(p.market_value_eur || 0);
+    }
+    const labels = Object.keys(years).sort();
+    bars(contractBox.canvas, labels, [{ label: 'Market value', data: labels.map(l => years[l]) }], { yFormat: fmt.eur });
+  }, 0);
+
+  // ---------------------------------------------------------------- sell candidates
+  root.append(card('Sell candidates', { sub: 'Market above the AI range, expiring contracts with a fee still attached, ageing and falling, or barely used', engine: 'pg', style: { marginTop: '16px' } },
+    table([
+      { label: 'Player', render: r => linkPlayer(r.player_id, r.name) }, { label: 'Pos', key: 'position' },
+      { label: 'Age', align: 'r', key: 'age' }, { label: 'Rating', align: 'c', render: r => rating(r.rating) },
+      { label: 'Market', align: 'r', render: r => fmt.eur(r.market_value_eur) },
+      { label: 'AI value', align: 'r', render: r => fmt.eur(r.ai_value_eur) },
+      { label: 'Contract', render: r => contractText(r.contract_months) },
+      { label: 'Why sell', render: r => h('span', { class: 'muted' }, r.reason) },
+    ], sells, { empty: 'No obvious sales.' })));
+
+  // ---------------------------------------------------------------- full squad
+  const byGroup = Object.entries(groups).map(([g, label]) => [label, squad.players.filter(p => p.position_group === g)]);
+  root.append(card('Full squad', { sub: 'club_squad(): profile, last season (all competitions), AI valuation and flags', engine: 'pg', style: { marginTop: '16px' } },
+    ...byGroup.map(([label, rows]) => h('div', { class: 'squad-group' }, h('h3', {}, label, h('small', {}, ` ${rows.length}`)), table([
+      { label: 'Player', render: r => h('div', { class: 'row tight' }, avatar(r.name, r.image_url), h('div', {}, linkPlayer(r.player_id, r.name),
+        h('small', { class: 'block muted' }, r.position, r.loaned_out_to ? ` · on loan at ${r.loaned_out_to}` : '', r.on_loan_from ? ` · on loan from ${r.on_loan_from}` : ''))) },
+      { label: 'Age', align: 'r', key: 'age' }, { label: 'Rating', align: 'c', render: r => rating(r.rating) },
+      { label: 'Role last season', render: r => h('span', { class: `pill ${r.squad_role === 'key player' ? 'brand' : ''}` }, r.squad_role) },
+      { label: 'Starts / apps', align: 'r', render: r => `${r.starts_last} / ${r.apps_last}` },
+      { label: 'Market', align: 'r', render: r => fmt.eur(r.market_value_eur) },
+      { label: 'AI value', align: 'r', render: r => h('span', {}, fmt.eur(r.ai_value_eur), ' ', verdictChip(r.value_verdict)) },
+      { label: 'Contract', render: r => contractText(r.contract_months) },
+      { label: 'Flags', render: r => r.flags.length ? h('div', { class: 'chips' }, r.flags.map(f => h('span', { class: `flag ${/sell|injur|falling/.test(f) ? 'warn' : ''}` }, f))) : '' },
+    ], rows)))));
+}
+
+function switchClub() {
+  const input = h('input', { placeholder: 'Audit another club…', style: { width: '210px' } });
+  const wrap = typeahead(input, async (q) => (await api.get('/api/search', { q })).clubs.map(c => ({ label: c.name, sub: c.league_id || '', value: c.club_id })),
+    (it) => { location.hash = `#/squad?club=${it.value}`; });
+  return wrap;
+}
+
+export function clubPrompt(title, text) {
+  return h('div', { class: 'card prompt' },
+    h('h1', {}, title), h('p', {}, text),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', onclick: () => demoLogin('manager') }, 'Sign in as Newcastle United’s manager (demo)'),
+      switchClub()));
+}
+

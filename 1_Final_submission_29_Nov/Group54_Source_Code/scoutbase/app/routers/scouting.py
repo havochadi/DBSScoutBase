@@ -1,4 +1,4 @@
-"""Scouting reports - flexible, user-generated documents in MongoDB (full CRUD)."""
+"""Scouting reports - flexible, user-generated documents in MongoDB (full CRUD), internal to a club."""
 from __future__ import annotations
 
 import re
@@ -79,12 +79,31 @@ class ReportPatch(BaseModel):
 
 
 def _visible(user: Principal) -> dict:
-    """Private reports are only visible to their author (and admins)."""
+    """Reports are internal to a club: a "team" report is read by the verified staff of the
+    author's club, a "private" one only by its author. Admins see all; visitors see none."""
     if user.role == "admin":
         return {}
     if user.user_id is None:
-        return {"visibility": "team"}
-    return {"$or": [{"visibility": "team"}, {"author.user_id": user.user_id}]}
+        return {"_id": {"$exists": False}}                # matches nothing
+    allowed: list[dict] = [{"author.user_id": user.user_id}]
+    if user.club_id is not None:
+        allowed.append({"visibility": "team", "author.club_id": user.club_id})
+    return {"$or": allowed}
+
+
+def latest_verdicts(user: Principal, player_ids: list[int]) -> dict[int, dict]:
+    """The newest report verdict per player that this user may read (used by the shortlist and
+    the target finder: a PostgreSQL list enriched from MongoDB)."""
+    if not player_ids:
+        return {}
+    rows = mongo().agg("scouting_reports", [
+        {"$match": {**_visible(user), "player.tm_id": {"$in": player_ids}}},
+        {"$sort": {"updated_at": -1}},
+        {"$group": {"_id": "$player.tm_id", "verdict": {"$first": "$verdict"}, "overall": {"$first": "$overall"},
+                    "potential": {"$first": "$potential"}, "reports": {"$sum": 1},
+                    "avg_overall": {"$avg": "$overall"}}},
+    ], label="latest report verdict per player ($sort + $group/$first)")
+    return {r["_id"]: r for r in rows}
 
 
 @router.get("")
@@ -170,7 +189,7 @@ def create(body: ReportIn, user: Principal = Depends(current_user),
     now = datetime.now(timezone.utc)
     doc = body.model_dump(exclude={"player_id"})
     doc.update({"player": {"tm_id": player["player_id"], "name": player["name"], "position": player["position"]},
-                "author": {"user_id": user.user_id, "username": user.username},
+                "author": {"user_id": user.user_id, "username": user.username, "club_id": user.club_id},
                 "source": "manual", "version": 1, "revisions": [], "created_at": now, "updated_at": now})
     if doc["potential"] is None:
         doc.pop("potential")
@@ -188,7 +207,9 @@ def create(body: ReportIn, user: Principal = Depends(current_user),
         if prev["idempotency"]["hash"] != digest:
             raise HTTPException(422, "This Idempotency-Key was already used for a different request")
         return ok({"_id": prev["_id"]})
-    activity.best_effort(user, "report-created", public=body.visibility == "team", player=player["name"])
+    team = body.visibility == "team" and user.club_id is not None
+    activity.best_effort(user, "report-created", audience="club" if team else "private", club_id=user.club_id,
+                         player=player["name"])
     return ok({"_id": res.inserted_id})
 
 

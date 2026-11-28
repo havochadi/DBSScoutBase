@@ -100,33 +100,6 @@ JOIN clubs  fc  ON fc.club_id   = t.from_club_id
 JOIN clubs  tc  ON tc.club_id   = t.to_club_id;
 
 -- --------------------------------------------------------------------------
--- Club finances per season + all-time totals in ONE pass (GROUPING SETS)
--- --------------------------------------------------------------------------
-DROP MATERIALIZED VIEW IF EXISTS mv_club_finances CASCADE;
-CREATE MATERIALIZED VIEW mv_club_finances AS
-WITH flows AS (
-    SELECT to_club_id AS club_id, season_start, coalesce(fee_eur, 0) AS spent, 0::bigint AS received,
-           1 AS arrivals, 0 AS departures
-    FROM transfers WHERE kind <> 'Return from loan'
-    UNION ALL
-    SELECT from_club_id, season_start, 0, coalesce(fee_eur, 0), 0, 1
-    FROM transfers WHERE kind <> 'Return from loan'
-)
-SELECT club_id,
-       coalesce(season_start, 0)::smallint      AS season_key,     -- 0 = all-time total row
-       season_start,
-       sum(spent)::bigint                       AS spent_eur,
-       sum(received)::bigint                    AS received_eur,
-       (sum(received) - sum(spent))::bigint     AS net_eur,
-       sum(arrivals)::int                       AS arrivals,
-       sum(departures)::int                     AS departures,
-       (GROUPING(season_start) = 1)             AS is_total
-FROM flows
-GROUP BY GROUPING SETS ((club_id, season_start), (club_id));
-CREATE UNIQUE INDEX ux_mv_fin ON mv_club_finances (club_id, season_key);
-CREATE INDEX ix_mv_fin_season ON mv_club_finances (season_key, spent_eur DESC);
-
--- --------------------------------------------------------------------------
 -- Value momentum: least-squares slope of market value over the last 18 months
 -- (regr_slope aggregate) - "whose price is rising fastest?"
 -- --------------------------------------------------------------------------
@@ -145,7 +118,7 @@ HAVING count(*) >= 3;
 CREATE UNIQUE INDEX ux_mv_momentum ON mv_value_momentum (player_id);
 CREATE INDEX ix_mv_momentum_slope ON mv_value_momentum (eur_per_month DESC);
 
--- (v_squad_overview is defined in 06_functions_triggers.sql: it calls squad_violations())
+-- (v_plan_overview is defined in 09_recruitment.sql: it calls plan_violations())
 
 -- --------------------------------------------------------------------------
 -- Club reconciliation: players whose profile club (players.current_club_id, a
@@ -188,7 +161,7 @@ LEFT JOIN clubs lc ON lc.club_id = l.to_club_id
 WHERE p.current_club_id IS DISTINCT FROM l.to_club_id;
 
 -- --------------------------------------------------------------------------
--- Injury profile: availability risk used by the squad builder
+-- Injury profile: availability risk used by the squad audit, the target finder and the AI model
 -- --------------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_injury_profile WITH (security_invoker = true) AS
 SELECT i.player_id,

@@ -15,21 +15,22 @@ from pymongo import errors as mongo_errors
 
 from app import db, sync, trace
 from app.config import ROOT
-from app.routers import (admin, auth, bench, clubs, insights, market, matches, meta, players, scouting,
-                         squads, watchlist)
+from app.routers import admin, ai, auth, insights, meta, plans, players, recruitment, scouting
 
 # friendly messages for well-known constraints (the constraint name comes from PostgreSQL)
 CONSTRAINT_MESSAGES = {
-    "squads_owner_id_name_key": "You already have a squad with that name.",
-    "squad_players_squad_id_player_id_key": "That player is already in this squad.",
-    "squad_players_pkey": "That slot is already taken.",
-    "ux_one_captain_per_squad": "A squad can only have one captain.",
+    "transfer_plans_owner_id_name_key": "You already have a plan with that name.",
+    "plan_slots_plan_id_player_id_key": "That player is already in this plan.",
+    "plan_slots_pkey": "That slot is already taken.",
+    "targets_club_id_player_id_key": "This player is already on the club's shortlist.",
+    "targets_fee_before_negotiation": "Set the maximum fee the club will pay before opening negotiations.",
+    "targets_priority_check": "Priority must be between 1 and 5.",
+    "plan_departures_check": "Releasing a player brings in no fee.",
     "app_users_username_key": "That username is taken.",
     "app_users_username_check": "Usernames are 3-30 letters, digits, '_' or '.'.",
     "transfers_check": "A transfer must be between two different clubs.",
     "ex_no_overlapping_spells": "That would place the player at two clubs at the same time.",
-    "squads_budget_eur_check": "Budget must be between EUR 1m and EUR 3bn.",
-    "watchlist_priority_check": "Priority must be between 1 and 5.",
+    "transfer_plans_budget_eur_check": "The transfer budget must be at most EUR 2bn.",
 }
 
 
@@ -47,7 +48,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Scoutbase API", version="1.0.0", lifespan=lifespan,
-              description="INF2003 Group 54 - polyglot football scouting platform (PostgreSQL + MongoDB)")
+              description="INF2003 Group 54 - recruitment intelligence for football managers (PostgreSQL + MongoDB)")
 
 
 @app.middleware("http")
@@ -82,6 +83,8 @@ async def postgres_error(_: Request, exc: pg_errors.Error):
         return _json(400, {"error": CONSTRAINT_MESSAGES.get(constraint, message), "code": state,
                                   "constraint": constraint})
     if state == "42501":
+        if "row-level security" in message:
+            message = "You cannot change this: it belongs to another user or another club."
         return _json(403, {"error": message, "code": state})
     if state == "57014":
         return _json(504, {"error": "The query took too long and was cancelled.", "code": state})
@@ -103,7 +106,7 @@ async def mongo_error(_: Request, exc: mongo_errors.PyMongoError):
     return _json(500, {"error": str(exc)})
 
 
-for r in (meta, auth, players, clubs, market, squads, watchlist, matches, scouting, insights, admin, bench):
+for r in (meta, auth, recruitment, plans, ai, players, scouting, insights, admin):
     app.include_router(r.router)
 
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

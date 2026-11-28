@@ -1,5 +1,7 @@
 -- =============================================================================
 -- Scoutbase | 07 - application reference data (formations, roles, position fit)
+-- Formations give a transfer plan its shape; position_fit says who can play where
+-- (used by the squad audit, the target finder and the plan rules).
 -- Pitch coordinates: x 0 (left touchline) -> 100 (right), y 0 (own goal) -> 100
 -- =============================================================================
 
@@ -96,28 +98,4 @@ ON CONFLICT DO NOTHING;
 INSERT INTO formation_slots (formation_id, slot_code, role_code, x, y, sort_order, is_starter)
 SELECT f.formation_id, 'SUB' || i, 'SUB', 8 + (i - 1) * 14, 0, 11 + i, FALSE
 FROM formations f CROSS JOIN generate_series(1, 7) AS i
-ON CONFLICT DO NOTHING;
-
--- adjacency (chemistry links); least()/greatest() store each edge once (slot_a < slot_b)
-INSERT INTO formation_links (formation_id, slot_a, slot_b)
-SELECT fid, least(a, b), greatest(a, b) FROM (VALUES
-    (1,'GK','LCB'),(1,'GK','RCB'),(1,'LCB','RCB'),(1,'LB','LCB'),(1,'RB','RCB'),(1,'LB','LCM'),(1,'RB','RCM'),
-    (1,'DM','LCB'),(1,'DM','RCB'),(1,'DM','LCM'),(1,'DM','RCM'),(1,'LCM','LW'),(1,'RCM','RW'),(1,'DM','ST'),
-    (1,'LW','ST'),(1,'RW','ST'),
-    (2,'GK','LCB'),(2,'GK','RCB'),(2,'LCB','RCB'),(2,'LB','LCB'),(2,'RB','RCB'),(2,'LB','LDM'),(2,'RB','RDM'),
-    (2,'LCB','LDM'),(2,'RCB','RDM'),(2,'LDM','RDM'),(2,'CAM','LDM'),(2,'CAM','RDM'),(2,'LB','LW'),(2,'RB','RW'),
-    (2,'CAM','LW'),(2,'CAM','RW'),(2,'CAM','ST'),(2,'LW','ST'),(2,'RW','ST'),
-    (3,'GK','LCB'),(3,'GK','RCB'),(3,'LCB','RCB'),(3,'LB','LCB'),(3,'RB','RCB'),(3,'LB','LM'),(3,'RB','RM'),
-    (3,'LCB','LCM'),(3,'RCB','RCM'),(3,'LCM','LM'),(3,'LCM','RCM'),(3,'RCM','RM'),(3,'LM','LST'),(3,'RM','RST'),
-    (3,'LCM','LST'),(3,'RCM','RST'),(3,'LST','RST'),
-    (4,'CB','GK'),(4,'GK','LCB'),(4,'GK','RCB'),(4,'CB','LCB'),(4,'CB','RCB'),(4,'LCB','LWB'),(4,'RCB','RWB'),
-    (4,'CB','DM'),(4,'LCM','LWB'),(4,'RCM','RWB'),(4,'DM','LCM'),(4,'DM','RCM'),(4,'LCM','LST'),(4,'RCM','RST'),
-    (4,'LST','RST'),
-    (5,'CB','GK'),(5,'GK','LCB'),(5,'GK','RCB'),(5,'CB','LCB'),(5,'CB','RCB'),(5,'LCB','LM'),(5,'RCB','RM'),
-    (5,'CB','LCM'),(5,'CB','RCM'),(5,'LCM','LM'),(5,'LCM','RCM'),(5,'RCM','RM'),(5,'LM','LW'),(5,'RM','RW'),
-    (5,'LCM','ST'),(5,'RCM','ST'),(5,'LW','ST'),(5,'RW','ST'),
-    (6,'GK','LCB'),(6,'CB','GK'),(6,'GK','RCB'),(6,'LCB','LWB'),(6,'CB','LCB'),(6,'CB','RCB'),(6,'RCB','RWB'),
-    (6,'LCM','LWB'),(6,'RCM','RWB'),(6,'CB','CM'),(6,'CM','LCM'),(6,'CM','RCM'),(6,'LCM','LST'),(6,'RCM','RST'),
-    (6,'CM','LST'),(6,'CM','RST'),(6,'LST','RST')
-) AS v(fid, a, b)
 ON CONFLICT DO NOTHING;

@@ -1,4 +1,4 @@
-"""Idempotency keys for POST requests that create something (squads, players, reports).
+"""Idempotency keys for POST requests that create something (transfer plans, targets, players, reports).
 
 A client that did not see the response - a timeout, a dropped connection, a double click -
 can repeat the request with the same Idempotency-Key header and get the first result back

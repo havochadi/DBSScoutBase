@@ -21,10 +21,10 @@ export async function render(root) {
   await show('players');
 }
 
-// transfers and position changes are allowed even when a fantasy squad holds the player;
-// the squads that now break a rule are flagged there, and the admin is told how many
+// transfers and position changes are allowed even when a club's transfer plan includes the
+// player; the plans this makes out of date are flagged there, and the admin is told how many
 function flaggedNote(n) {
-  return n ? ` · ${n} squad${n > 1 ? 's' : ''} now break${n > 1 ? '' : 's'} a squad rule and ${n > 1 ? 'are' : 'is'} flagged` : '';
+  return n ? ` · ${n} transfer plan${n > 1 ? 's are' : ' is'} now out of date and flagged` : '';
 }
 
 function playerPicker(label, onPick) {
@@ -86,7 +86,7 @@ const TABS = {
               if (contract.value) body.contract_expires = contract.value;
               try {
                 const r = await api.patch(`/api/admin/players/${p.player_id}`, body);
-                toast(`Updated ${r.updated.join(', ')} - see the audit log${flaggedNote(r.squads_flagged)}`, r.squads_flagged ? 'warn' : 'ok');
+                toast(`Updated ${r.updated.join(', ')} - see the audit log${flaggedNote(r.plans_flagged)}`, r.plans_flagged ? 'warn' : 'ok');
               }
               catch (e) { toast(e.message, 'err', 'Rejected by a CHECK constraint'); }
             } }, 'Save changes'),
@@ -125,7 +125,7 @@ const TABS = {
             const r = await api.post('/api/admin/transfers', { player_id: player.player_id, to_club_id: club.club_id, transfer_date: date.value,
               fee_eur: Math.round(Number(fee.value || 0) * 1e6), kind: kind.value,
               new_value_eur: newValue.value ? Math.round(Number(newValue.value) * 1e6) : null });
-            toast(`${r.player_name}: ${r.from_club} → ${r.to_club}${flaggedNote(r.squads_flagged)}`, r.squads_flagged ? 'warn' : 'ok');
+            toast(`${r.player_name}: ${r.from_club} → ${r.to_club}${flaggedNote(r.plans_flagged)}`, r.plans_flagged ? 'warn' : 'ok');
             out.prepend(h('div', { class: 'note', style: { marginBottom: '8px' } }, `#${r.transfer_id} · ${r.player_name}: ${r.from_club} → ${r.to_club} (${fmt.eur(r.fee_eur)}) on ${fmt.date(r.transfer_date)}`));
           } catch (e) { toast(e.message, 'err', 'Transfer rejected'); }
         } }, 'Record transfer'))),
@@ -174,7 +174,7 @@ const TABS = {
   async plans() {
     const out = h('div');
     const names = [['partition_pruning', 'Partition pruning', 'pg'], ['trigram_search', 'GIN trigram search', 'pg'], ['paid_transfers', 'Partial covering index', 'pg'],
-      ['time_machine', 'GiST range index', 'pg'], ['rls_squads', 'Row-level security in the plan', 'pg'],
+      ['time_machine', 'GiST range index', 'pg'], ['rls_plans', 'Row-level security in the plan', 'pg'], ['target_finder', 'Target finder', 'pg'],
       ['mongo_zone', '2d geospatial index', 'mongo'], ['mongo_text', 'Text index', 'mongo'], ['mongo_player', 'Compound partial index', 'mongo']];
     const show = async (n) => {
       clear(out).append(spinner());

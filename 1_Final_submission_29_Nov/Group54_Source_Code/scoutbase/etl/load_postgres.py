@@ -9,8 +9,11 @@ Pipeline (each step is timed; timings feed the report's performance section):
   3. bulk COPY of the cleaned CSVs (data/processed/pg/*.csv.gz)
   4. derived data (club spells via LEAD() window function, data snapshot date)
   5. foreign keys (validated in one pass), secondary indexes
-  6. views / materialised views, functions, triggers, seed data, security (RLS)
-  7. demo users (passwords hashed with pgcrypto bcrypt inside the database)
+  6. views / materialised views, functions, triggers, seed data, the AI feature view and
+     predictions table, the recruitment layer (pipeline, transfer plans, squad analysis),
+     security (RLS)
+  7. demo users (passwords hashed with pgcrypto bcrypt inside the database), each a member
+     of a club's recruitment staff
 """
 from __future__ import annotations
 
@@ -34,10 +37,12 @@ LOAD_ORDER = [
     "injuries", "national_teams", "national_team_careers", "teammate_links", "club_seasons",
 ]
 
-DEMO_USERS = [  # (username, display name, role)
-    ("admin", "Scoutbase Admin", "admin"),
-    ("manager", "Mikel Manager", "manager"),
-    ("scout", "Sam Scout", "scout"),
+NEWCASTLE, ASTON_VILLA = 762, 405
+DEMO_USERS = [  # (username, display name, role, club) - club memberships are pre-verified
+    ("admin", "Scoutbase Admin", "admin", None),
+    ("manager", "Mikel Manager", "manager", NEWCASTLE),
+    ("scout", "Sam Scout", "scout", NEWCASTLE),
+    ("rival", "Riley Rival", "manager", ASTON_VILLA),     # another club: shows the data isolation
 ]
 
 
@@ -145,10 +150,10 @@ def reconcile_spells(conn: psycopg.Connection) -> tuple[int, int]:
 def seed_demo_users(conn: psycopg.Connection) -> None:
     s = settings()
     conn.execute("SELECT set_config('app.role', 'system', false)")
-    for username, display, role in DEMO_USERS:
+    for username, display, role, club in DEMO_USERS:
         if not conn.execute("SELECT 1 FROM app_users WHERE username = %s", (username,)).fetchone():
-            conn.execute("SELECT register_user(%s, %s, %s, %s::user_role)",
-                         (username, display, s.demo_password, role))
+            conn.execute("SELECT register_user(%s, %s, %s, %s::user_role, %s)",
+                         (username, display, s.demo_password, role, club))
     conn.execute("SELECT set_config('app.role', '', false)")
 
 
@@ -206,8 +211,10 @@ def main(argv=None) -> int:
 
         for label, fname in (("functions + triggers", "06_functions_triggers.sql"),
                              ("app seed data (formations ...)", "07_seed_app.sql"),
-                             ("bench schema", "08_bench.sql"),
-                             ("security: grants + RLS", "09_security.sql")):
+                             ("AI feature view + valuations table", "08_ai.sql"),
+                             ("recruitment layer (pipeline, plans, analysis)", "09_recruitment.sql"),
+                             ("bench schema", "10_bench.sql"),
+                             ("security: grants + RLS", "11_security.sql")):
             t = time.perf_counter()
             run_sql_file(conn, fname)
             tm.step(label, t)

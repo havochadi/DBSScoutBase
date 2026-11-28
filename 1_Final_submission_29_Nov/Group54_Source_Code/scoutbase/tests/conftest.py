@@ -5,7 +5,7 @@ The tests run against the real databases created by `python -m etl.setup_all`
 works inside a transaction that is rolled back, or deletes what it created.
 
     python -m pytest -q            # whole suite (~30 s)
-    python -m pytest -q -k squads  # one area
+    python -m pytest -q -k plans   # one area
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from app.main import app
 
 HAALAND, MBAPPE, YAMAL, RONALDO = 418560, 342229, 937958, 8198
 BARCELONA, REAL_MADRID, MAN_CITY = 131, 418, 281
+NEWCASTLE, ASTON_VILLA = 762, 405          # the demo clubs: manager + scout, and rival
 
 
 def pytest_configure(config):
@@ -54,6 +55,12 @@ def admin(client):
     return _login(client, "admin")
 
 
+@pytest.fixture(scope="session")
+def rival(client):
+    """Manager of another club (Aston Villa): must never see Newcastle's recruitment data."""
+    return _login(client, "rival")
+
+
 @pytest.fixture
 def pg_admin():
     """Superuser connection inside a transaction that is always rolled back."""
@@ -84,14 +91,15 @@ def mdb():
 
 
 @pytest.fixture
-def temp_squad(client, manager):
-    """A private 4-4-2 squad (EUR 200m budget, max 2 per club) owned by the manager."""
-    r = client.post("/api/squads", headers=manager, json={
-        "name": f"pytest {uuid.uuid4().hex[:8]}", "formation_id": 3, "budget_eur": 200_000_000, "max_per_club": 2})
+def temp_plan(client, manager):
+    """An empty, shared 4-4-2 transfer plan for Newcastle with a EUR 50m budget, owned by the manager."""
+    r = client.post("/api/plans", headers=manager, json={
+        "name": f"pytest {uuid.uuid4().hex[:8]}", "formation_id": 3, "budget_eur": 50_000_000,
+        "start_from_squad": False})
     assert r.status_code == 201, r.text
-    squad_id = r.json()["data"]["squad_id"]
-    yield squad_id
-    client.delete(f"/api/squads/{squad_id}", headers=manager)
+    plan_id = r.json()["data"]["plan_id"]
+    yield plan_id
+    client.delete(f"/api/plans/{plan_id}", headers=manager)
 
 
 @pytest.fixture

@@ -123,7 +123,7 @@ export function radar(canvas, labels, datasets) {
   });
 }
 
-export function lines(canvas, labels, series, { yFormat = (v) => v, xTitle = null } = {}) {
+export function lines(canvas, labels, series, { yFormat = (v) => v, xTitle = null, logY = false } = {}) {
   const t = theme();
   return mount(canvas, {
     type: 'line',
@@ -135,7 +135,8 @@ export function lines(canvas, labels, series, { yFormat = (v) => v, xTitle = nul
       interaction: { mode: 'index', intersect: false },
       scales: {
         x: axis(t, { grid: { display: false }, title: xTitle ? { display: true, text: xTitle, color: t.muted } : undefined }),
-        y: axis(t, { beginAtZero: true, ticks: { color: t.muted, callback: (v) => yFormat(v) } }),
+        y: axis(t, logY ? { type: 'logarithmic', ticks: { color: t.muted, callback: (v) => (Math.log10(v) % 1 === 0 ? yFormat(v) : '') } }
+          : { beginAtZero: true, ticks: { color: t.muted, callback: (v) => yFormat(v) } }),
       },
       plugins: { ...base(t).plugins,
         legend: { display: series.length > 1, position: 'top', align: 'end', labels: { color: t.text2, boxWidth: 10, boxHeight: 10 } },
@@ -151,4 +152,46 @@ export function chartBox(height = 260) {
   const canvas = document.createElement('canvas');
   wrap.appendChild(canvas);
   return { wrap, canvas };
+}
+
+/** Scatter of points {x, y, label, r?}; `band` shades an x-range (e.g. peak years 24-29). */
+export function scatter(canvas, datasets, { xTitle = null, yTitle = null, yFormat = (v) => v, xFormat = (v) => v,
+  band = null, onClick = null } = {}) {
+  const t = theme();
+  const bandPlugin = {
+    id: 'band',
+    beforeDatasetsDraw(chart) {
+      if (!band) return;
+      const { ctx, chartArea, scales: { x } } = chart;
+      const x0 = x.getPixelForValue(band.from), x1 = x.getPixelForValue(band.to);
+      ctx.save();
+      ctx.fillStyle = t.brand + '1f';
+      ctx.fillRect(x0, chartArea.top, x1 - x0, chartArea.bottom - chartArea.top);
+      ctx.fillStyle = t.muted;
+      ctx.font = '11px Inter, system-ui, sans-serif';
+      ctx.fillText(band.label || '', x0 + 6, chartArea.top + 14);
+      ctx.restore();
+    },
+  };
+  return mount(canvas, {
+    type: 'scatter',
+    data: { datasets: datasets.map((d, i) => ({
+      label: d.label, data: d.points, backgroundColor: (d.color || t.series[i]) + 'cc', borderColor: d.color || t.series[i],
+      pointRadius: d.points.map(p => p.r || 5), pointHoverRadius: 8,
+    })) },
+    plugins: [bandPlugin],
+    options: base(t, {
+      interaction: { mode: 'nearest', intersect: true },
+      onClick: onClick ? (evt, els) => { if (els.length) onClick(datasets[els[0].datasetIndex].points[els[0].index]); } : undefined,
+      scales: {
+        x: axis(t, { title: xTitle ? { display: true, text: xTitle, color: t.muted } : undefined,
+          ticks: { color: t.muted, callback: (v) => xFormat(v) } }),
+        y: axis(t, { beginAtZero: true, title: yTitle ? { display: true, text: yTitle, color: t.muted } : undefined,
+          ticks: { color: t.muted, callback: (v) => yFormat(v) } }),
+      },
+      plugins: { ...base(t).plugins,
+        legend: { display: datasets.length > 1, position: 'top', align: 'end', labels: { color: t.text2, boxWidth: 10, boxHeight: 10 } },
+        tooltip: { ...base(t).plugins.tooltip, callbacks: { label: (it) => it.raw.label || `${xFormat(it.parsed.x)}, ${yFormat(it.parsed.y)}` } } },
+    }),
+  });
 }

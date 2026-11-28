@@ -1,7 +1,5 @@
-"""Players: search, profiles, market value history, careers (PostgreSQL) + event data (MongoDB)."""
+"""Players: search, profiles, value history and careers (PostgreSQL) + event data (MongoDB)."""
 from __future__ import annotations
-
-from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -10,16 +8,6 @@ from app.responses import ok
 from app.security import optional_user
 
 router = APIRouter(prefix="/api", tags=["players"])
-
-SORTS = {  # whitelisted ORDER BY fragments (never interpolate user input into SQL)
-    "value": "c.market_value_eur DESC NULLS LAST, c.player_id",
-    "rating": "c.rating DESC NULLS LAST, c.market_value_eur DESC NULLS LAST",
-    "age": "c.date_of_birth DESC NULLS LAST",
-    "oldest": "c.date_of_birth ASC NULLS LAST",
-    "name": "c.name ASC",
-    "peak": "c.peak_value_eur DESC NULLS LAST",
-    "relevance": "word_similarity(lower(f_unaccent(%(q)s)), p.search_text) DESC, c.market_value_eur DESC NULLS LAST",
-}
 
 
 @router.get("/search")
@@ -48,59 +36,6 @@ def quick_search(q: str = Query(min_length=2, max_length=60)):
                      + 0.05 * log(1 + sv.v) DESC
             LIMIT 5""", {"q": q}, label="fuzzy club search (pg_trgm word similarity + popularity prior)")
     return ok({"players": players, "clubs": clubs})
-
-
-@router.get("/players")
-def list_players(
-    q: str | None = Query(None, max_length=60),
-    position: Literal["Goalkeeper", "Defender", "Midfield", "Attack"] | None = None,
-    detail: str | None = Query(None, max_length=40),
-    league: str | None = Query(None, max_length=12),
-    nationality: int | None = None,
-    club: int | None = None,
-    foot: Literal["left", "right", "both"] | None = None,
-    min_age: int | None = Query(None, ge=15, le=45),
-    max_age: int | None = Query(None, ge=15, le=45),
-    min_value: int | None = Query(None, ge=0),
-    max_value: int | None = Query(None, ge=0),
-    active: bool = True,
-    sort: Literal["value", "rating", "age", "oldest", "name", "peak", "relevance"] = "value",
-    page: int = Query(1, ge=1, le=2000),
-    page_size: int = Query(25, ge=5, le=100),
-):
-    params = {"q": q, "position": position, "detail": detail, "league": league, "nationality": nationality,
-              "club": club, "foot": foot, "min_age": min_age, "max_age": max_age, "min_value": min_value,
-              "max_value": max_value, "active": active, "limit": page_size, "offset": (page - 1) * page_size}
-    order = SORTS["relevance"] if (sort == "relevance" and q) else SORTS.get(sort, SORTS["value"])
-    sql = f"""
-        SELECT c.player_id, c.name, c.position_group, c.position, c.age, c.date_of_birth, c.foot, c.height_cm,
-               c.market_value_eur, c.peak_value_eur, c.current_club_id, c.club_name, c.league_id, c.league_name,
-               c.nationality, c.nationality_id, c.rating, c.contract_expires, c.image_url,
-               count(*) OVER () AS total
-        FROM v_player_card c
-        JOIN players p ON p.player_id = c.player_id
-        WHERE (%(q)s::text IS NULL OR p.search_text %%> lower(f_unaccent(%(q)s))
-               OR p.search_text LIKE '%%' || lower(f_unaccent(%(q)s)) || '%%')
-          AND (%(position)s::text IS NULL OR c.position_group = %(position)s::position_group)
-          AND (%(detail)s::text IS NULL OR c.position = %(detail)s)
-          AND (%(league)s::text IS NULL OR c.league_id = %(league)s)
-          AND (%(nationality)s::int IS NULL OR EXISTS (SELECT 1 FROM player_citizenships pc
-               WHERE pc.player_id = c.player_id AND pc.country_id = %(nationality)s))
-          AND (%(club)s::int IS NULL OR c.current_club_id = %(club)s)
-          AND (%(foot)s::text IS NULL OR c.foot = %(foot)s::foot_type)
-          AND (%(min_age)s::int IS NULL OR c.age >= %(min_age)s)
-          AND (%(max_age)s::int IS NULL OR c.age <= %(max_age)s)
-          AND (%(min_value)s::bigint IS NULL OR c.market_value_eur >= %(min_value)s)
-          AND (%(max_value)s::bigint IS NULL OR c.market_value_eur <= %(max_value)s)
-          AND (NOT %(active)s OR (c.market_value_eur > 0 AND c.date_of_death IS NULL))
-        ORDER BY {order}
-        LIMIT %(limit)s OFFSET %(offset)s"""
-    with pg() as db:
-        rows = db.all(sql, params, label="player search (view + filters + window count)")
-    total = rows[0]["total"] if rows else 0
-    for r in rows:
-        r.pop("total", None)
-    return ok(rows, page=page, page_size=page_size, total=total)
 
 
 @router.get("/players/filters")
@@ -136,6 +71,8 @@ def compare(ids: str = Query(pattern=r"^\d+(,\d+){1,3}$")):
             SELECT c.*, r.value_score, r.form_pct, r.ga_per_app, r.minutes AS recent_minutes,
                    r.goals AS recent_goals, r.assists AS recent_assists,
                    ip.injuries_3y, ip.days_missed_3y,
+                   g.predicted_eur AS ai_value_eur, g.low_eur AS ai_low_eur, g.high_eur AS ai_high_eur,
+                   g.verdict AS value_verdict,
                    (SELECT coalesce(sum(caps), 0) FROM national_team_careers n
                     JOIN national_teams nt USING (national_team_id)
                     WHERE n.player_id = c.player_id AND nt.is_senior) AS caps,
@@ -144,7 +81,8 @@ def compare(ids: str = Query(pattern=r"^\d+(,\d+){1,3}$")):
             LEFT JOIN mv_player_ratings r ON r.player_id = c.player_id
             LEFT JOIN LATERAL (SELECT * FROM v_injury_profile v WHERE v.player_id = c.player_id OFFSET 0) ip ON TRUE
             LEFT JOIN sb_player_links l ON l.player_id = c.player_id
-            WHERE c.player_id = ANY(%s)""", (id_list,), label="comparison cards")
+            LEFT JOIN v_value_gap g ON g.player_id = c.player_id
+            WHERE c.player_id = ANY(%s)""", (id_list,), label="comparison cards (+ AI valuation)")
     profiles = {p["tm_id"]: p for p in mongo().find(
         "player_profiles", {"tm_id": {"$in": id_list}},
         {"per90": 1, "pct": 1, "tm_id": 1, "minutes": 1, "style": 1, "group": 1}, label="event-data profiles")}
@@ -170,8 +108,13 @@ def player_profile(player_id: int, user: Principal = Depends(optional_user)):
                    (SELECT count(*) + 1 FROM players x WHERE x.position_group = p.position_group
                       AND x.market_value_eur > p.market_value_eur) AS value_rank_in_group,
                    l.sb_player_id, l.confidence AS sb_link_confidence,
-                   EXISTS (SELECT 1 FROM watchlist w WHERE w.player_id = p.player_id
-                           AND w.user_id = app_user_id()) AS on_watchlist
+                   g.predicted_eur AS ai_value_eur, g.low_eur AS ai_low_eur, g.high_eur AS ai_high_eur,
+                   g.verdict AS value_verdict, g.fair_ratio,
+                   -- the signed-in user's club: is he ours, and is he on our shortlist? (RLS on targets)
+                   is_club_player(app_home_club(), p.player_id) AS is_own_player,
+                   (SELECT jsonb_build_object('target_id', t.target_id, 'status', t.status, 'priority', t.priority,
+                                              'max_fee_eur', t.max_fee_eur, 'version', t.version)
+                      FROM targets t WHERE t.player_id = p.player_id AND t.club_id = app_home_club()) AS target
             FROM players p
             LEFT JOIN countries bc ON bc.country_id = p.birth_country_id
             LEFT JOIN clubs lc ON lc.club_id = p.on_loan_from_club_id
@@ -179,7 +122,9 @@ def player_profile(player_id: int, user: Principal = Depends(optional_user)):
             LEFT JOIN mv_value_momentum m ON m.player_id = p.player_id
             LEFT JOIN v_injury_profile ip ON ip.player_id = p.player_id
             LEFT JOIN sb_player_links l ON l.player_id = p.player_id
-            WHERE p.player_id = %s""", (player_id,), label="profile extras (ratings MV, momentum MV, injuries view)")
+            LEFT JOIN v_value_gap g ON g.player_id = p.player_id
+            WHERE p.player_id = %s""", (player_id,),
+                        label="profile extras (ratings MV, momentum MV, injuries view, AI value, shortlist)")
         citizenships = db.all("""
             SELECT co.country_id, co.name, pc.is_primary FROM player_citizenships pc
             JOIN countries co USING (country_id) WHERE pc.player_id = %s ORDER BY pc.is_primary DESC""",
@@ -217,17 +162,6 @@ def market_values(player_id: int):
     return ok({"values": values, "transfers": moves})
 
 
-@router.get("/players/{player_id}/transfers")
-def transfers(player_id: int):
-    with pg() as db:
-        rows = db.all("""
-            SELECT transfer_id, transfer_date, season_start, kind, fee_eur, market_value_eur, fee_to_value,
-                   from_club_id, from_club, to_club_id, to_club, age_at_transfer
-            FROM v_transfer_feed WHERE player_id = %s ORDER BY transfer_date DESC""", (player_id,),
-                      label="transfer history (view)")
-    return ok(rows)
-
-
 @router.get("/players/{player_id}/career")
 def career(player_id: int):
     with pg() as db:
@@ -250,40 +184,6 @@ def career(player_id: int):
             ORDER BY s.season_start DESC NULLS LAST, co.kind NULLS LAST""", (player_id,),
                         label="career totals with GROUP BY ROLLUP")
     return ok({"seasons": rows, "totals": totals})
-
-
-@router.get("/players/{player_id}/injuries")
-def injuries(player_id: int):
-    with pg() as db:
-        rows = db.all("""
-            SELECT injury, season_start, from_date, end_date, days_missed, games_missed
-            FROM injuries WHERE player_id = %s ORDER BY from_date DESC""", (player_id,), label="injury history")
-        by_type = db.all("""
-            SELECT injury, count(*) AS times, sum(days_missed)::int AS days
-            FROM injuries WHERE player_id = %s GROUP BY injury ORDER BY days DESC NULLS LAST LIMIT 8""",
-                         (player_id,), label="injuries by type")
-    return ok({"injuries": rows, "by_type": by_type})
-
-
-@router.get("/players/{player_id}/teammates")
-def teammates(player_id: int, limit: int = Query(15, le=50)):
-    with pg() as db:
-        rows = db.all("""
-            WITH links AS (
-                SELECT teammate_id AS mate, ppg, joint_goal_participation, minutes_together
-                FROM teammate_links WHERE player_id = %(p)s
-                UNION ALL
-                SELECT player_id, ppg, joint_goal_participation, minutes_together
-                FROM teammate_links WHERE teammate_id = %(p)s
-            )
-            SELECT DISTINCT ON (l.mate) l.mate AS player_id, pl.name, pl.position, c.name AS club,
-                   l.ppg, l.joint_goal_participation, l.minutes_together, pl.market_value_eur
-            FROM links l JOIN players pl ON pl.player_id = l.mate
-            LEFT JOIN clubs c ON c.club_id = pl.current_club_id
-            ORDER BY l.mate, l.minutes_together DESC NULLS LAST""", {"p": player_id},
-                      label="teammates (self-referencing M:N, both directions)")
-    rows.sort(key=lambda r: (-(r["joint_goal_participation"] or 0), -(r["minutes_together"] or 0)))
-    return ok(rows[:limit])
 
 
 @router.get("/players/{player_id}/events")

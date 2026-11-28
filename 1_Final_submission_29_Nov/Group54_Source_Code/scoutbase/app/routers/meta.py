@@ -1,4 +1,4 @@
-"""Platform metadata: row counts across both databases, versions, data snapshot date."""
+"""Platform metadata: row counts across both databases, versions, data snapshot date, AI model."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
@@ -11,9 +11,10 @@ from app.security import optional_user
 router = APIRouter(prefix="/api", tags=["meta"])
 
 PG_TABLES = ["players", "clubs", "competitions", "transfers", "market_valuations", "player_season_stats",
-             "injuries", "teammate_links", "player_club_spells", "national_team_careers", "club_seasons"]
+             "injuries", "teammate_links", "player_club_spells", "national_team_careers", "club_seasons",
+             "ai_valuations"]
 MONGO_COLLECTIONS = ["events", "matches", "player_match_stats", "player_profiles", "player_docs",
-                     "teammate_graph", "scouting_reports"]
+                     "teammate_graph", "scouting_reports", "ml_models"]
 
 
 @router.get("/meta")
@@ -28,7 +29,8 @@ def meta():
             FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
             WHERE i.inhparent = 'market_valuations'::regclass""", (PG_TABLES,), label="table row estimates")
         info = db.one("""SELECT current_setting('server_version') AS version, data_as_of() AS data_as_of,
-                                pg_size_pretty(pg_database_size(current_database())) AS size""",
+                                pg_size_pretty(pg_database_size(current_database())) AS size,
+                                (SELECT value FROM app_settings WHERE key = 'ai_model_version') AS ai_model""",
                       label="server info")
         sync_status = sync.status(db)
     pg_counts = {r["name"]: r["approx_rows"] for r in counts if r["approx_rows"]}
@@ -44,6 +46,7 @@ def meta():
                     "total_documents": sum(mongo_counts.values()),
                     "storage_mb": round(mstats["storageSize"] / 1e6), "data_mb": round(mstats["dataSize"] / 1e6)},
         "data_as_of": info["data_as_of"],
+        "ai_model": info["ai_model"],
         # MongoDB's copies of PostgreSQL data (player_docs, teammate_graph) are current when nothing is pending
         "sync": sync_status,
     })

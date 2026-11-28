@@ -73,7 +73,7 @@ ALTER TABLE sb_team_links
     ADD CONSTRAINT fk_sbt_nt   FOREIGN KEY (national_team_id) REFERENCES national_teams ON DELETE SET NULL;
 
 ALTER TABLE app_users
-    ADD CONSTRAINT fk_user_club FOREIGN KEY (favourite_club_id) REFERENCES clubs ON DELETE SET NULL;
+    ADD CONSTRAINT fk_user_club FOREIGN KEY (club_id) REFERENCES clubs ON DELETE SET NULL;
 
 ALTER TABLE transfers
     ADD CONSTRAINT fk_tr_recorded_by FOREIGN KEY (recorded_by) REFERENCES app_users ON DELETE SET NULL;
@@ -85,29 +85,8 @@ ALTER TABLE formation_slots
     ADD CONSTRAINT fk_slot_formation FOREIGN KEY (formation_id) REFERENCES formations ON DELETE CASCADE,
     ADD CONSTRAINT fk_slot_role      FOREIGN KEY (role_code)    REFERENCES slot_roles ON DELETE RESTRICT;
 
-ALTER TABLE formation_links
-    ADD CONSTRAINT fk_link_a FOREIGN KEY (formation_id, slot_a) REFERENCES formation_slots ON DELETE CASCADE,
-    ADD CONSTRAINT fk_link_b FOREIGN KEY (formation_id, slot_b) REFERENCES formation_slots ON DELETE CASCADE;
-
-ALTER TABLE squads
-    ADD CONSTRAINT fk_squad_owner     FOREIGN KEY (owner_id)     REFERENCES app_users ON DELETE CASCADE,
-    ADD CONSTRAINT fk_squad_formation FOREIGN KEY (formation_id) REFERENCES formations ON DELETE RESTRICT;
-
--- Composite FKs guarantee a squad player sits in a slot of *that squad's* formation.
--- Both are DEFERRABLE so change_squad_formation() can swap formation + slots
--- inside one transaction and have the constraints checked at COMMIT.
-ALTER TABLE squad_players
-    ADD CONSTRAINT fk_sp_squad FOREIGN KEY (squad_id, formation_id)
-        REFERENCES squads (squad_id, formation_id) ON DELETE CASCADE ON UPDATE CASCADE
-        DEFERRABLE INITIALLY IMMEDIATE,
-    ADD CONSTRAINT fk_sp_slot FOREIGN KEY (formation_id, slot_code)
-        REFERENCES formation_slots (formation_id, slot_code)
-        DEFERRABLE INITIALLY IMMEDIATE,
-    ADD CONSTRAINT fk_sp_player FOREIGN KEY (player_id) REFERENCES players ON DELETE CASCADE;
-
-ALTER TABLE watchlist
-    ADD CONSTRAINT fk_wl_user   FOREIGN KEY (user_id)   REFERENCES app_users ON DELETE CASCADE,
-    ADD CONSTRAINT fk_wl_player FOREIGN KEY (player_id) REFERENCES players ON DELETE CASCADE;
+-- (keys of the recruitment tables are declared with them in 09_recruitment.sql: those tables
+--  start empty, so there is no bulk load to defer validation for)
 
 ALTER TABLE idempotency_keys
     ADD CONSTRAINT fk_idem_user FOREIGN KEY (user_id) REFERENCES app_users ON DELETE CASCADE;

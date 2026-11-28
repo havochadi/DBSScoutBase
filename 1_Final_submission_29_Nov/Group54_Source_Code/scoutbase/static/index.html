@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Scoutbase · Football scouting on PostgreSQL + MongoDB</title>
-  <meta name="description" content="INF2003 Group 54 - polyglot football scouting and squad-building platform">
+  <title>Scoutbase · Recruitment intelligence for football managers</title>
+  <meta name="description" content="INF2003 Group 54 - who should we buy? Squad audit, target finder, AI fair value and transfer planning on PostgreSQL + MongoDB">
   <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/app.css">
   <script>
@@ -21,30 +21,25 @@
           <b>Scout<span>base</span></b>
         </a>
         <nav class="primary-nav" aria-label="Primary">
-          <a href="#/">Overview</a>
-          <a href="#/players">Players</a>
-          <a href="#/market">Market</a>
-          <a href="#/matches">Matches</a>
-          <button id="menu-btn" type="button" aria-haspopup="dialog" aria-controls="tools-menu">All tools</button>
+          <a href="#/">Office</a>
+          <a href="#/squad">Squad audit</a>
+          <a href="#/recruit">Find targets</a>
+          <a href="#/shortlist">Shortlist</a>
+          <a href="#/plans">Plans</a>
+          <a href="#/scouting">Reports</a>
+          <a href="#/admin" id="admin-link" hidden>Admin</a>
         </nav>
         <div id="global-search"></div>
         <div class="topbar-right">
           <button class="btn ghost trace-btn" id="trace-btn" type="button" aria-controls="drawer" aria-expanded="false" aria-label="Under the hood" title="Show every SQL and MongoDB query behind this page">
             <span class="dot pg"></span><span class="dot mongo"></span> Under the hood <span class="count" id="trace-count">0</span>
           </button>
+          <button class="icon-btn theme-btn" id="theme-toggle" type="button" aria-label="Switch theme" title="Switch between light and dark"></button>
           <div id="user-slot"></div>
         </div>
       </header>
       <main id="view" class="view" tabindex="-1"></main>
     </div>
-    <dialog class="tools-menu" id="tools-menu" aria-labelledby="tools-title">
-      <div class="tools-head"><h2 id="tools-title">All tools</h2><button id="nav-close" class="icon-btn" aria-label="Close tools"></button></div>
-      <nav id="nav" aria-label="All tools"></nav>
-      <div class="tools-foot">
-        <div class="asof" id="asof">Loading data…</div>
-        <button class="btn ghost sm" id="theme-toggle" type="button"></button>
-      </div>
-    </dialog>
     <aside class="drawer" id="drawer" aria-label="Query trace" inert>
       <div class="drawer-head">
         <div><b>Under the hood</b><small>Queries executed for the requests on this page</small></div>

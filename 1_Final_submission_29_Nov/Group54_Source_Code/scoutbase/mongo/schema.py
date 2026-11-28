@@ -107,7 +107,9 @@ REPORT_VALIDATOR = {
                                       "deleted_at": {"bsonType": "date"}}},
             "author": {"bsonType": "object", "required": ["user_id", "username"],
                        "properties": {"user_id": {"bsonType": "int"},
-                                      "username": {"bsonType": "string", "minLength": 1}}},
+                                      "username": {"bsonType": "string", "minLength": 1},
+                                      # the author's (verified) club: whose staff may read a team report
+                                      "club_id": {"bsonType": ["int", "null"]}}},
             "overall": {"bsonType": "int", "minimum": 1, "maximum": 10},
             "potential": {"bsonType": "int", "minimum": 1, "maximum": 10},
             "verdict": {"enum": ["Sign", "Monitor", "Pass"]},
@@ -138,19 +140,52 @@ ACTIVITY_VALIDATOR = {
     "$jsonSchema": {
         "bsonType": "object",
         "required": ["ts", "action", "audience"],
+        # a club entry must say which club may see it
+        "anyOf": [{"properties": {"audience": {"enum": ["public", "private"]}}}, {"required": ["club_id"]}],
         "properties": {
             "ts": {"bsonType": "date"},
             "action": {"bsonType": "string"},
-            # private entries are shown only to their own user (and to admins)
-            "audience": {"enum": ["public", "private"]},
+            # public: everyone; club: that club's verified staff; private: the user (admins see all)
+            "audience": {"enum": ["public", "club", "private"]},
+            "club_id": {"bsonType": "int"},
             "user": {"bsonType": ["string", "null"]},
             "details": {"bsonType": "object"},
         },
     }
 }
 
+# Model registry: one document per trained version of the AI fair-value model (ml/train.py).
+# The nested, version-specific shape (parameters, per-group metrics, importances, calibration)
+# is why this lives in MongoDB; the predictions themselves are rows in PostgreSQL ai_valuations.
+METRICS = {"bsonType": "object", "required": ["r2_log", "median_ape"],
+           "properties": {"r2_log": {"bsonType": NUM, "maximum": 1}, "median_ape": {"bsonType": NUM, "minimum": 0}}}
+MODEL_VALIDATOR = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["_id", "name", "active", "created_at", "algorithm", "training", "metrics", "baselines",
+                     "feature_importance"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": r"^[a-z-]+-\d{8}-\d{6}$"},
+            "name": {"bsonType": "string"},
+            "active": {"bsonType": "bool"},
+            "created_at": {"bsonType": "date"},
+            "algorithm": {"bsonType": "object", "required": ["type", "params"]},
+            "training": {"bsonType": "object", "required": ["rows", "features", "folds"],
+                         "properties": {"rows": {"bsonType": "int", "minimum": 100},
+                                        "features": {"bsonType": "array", "minItems": 1,
+                                                     "items": {"bsonType": "string"}},
+                                        "folds": {"bsonType": "int", "minimum": 2}}},
+            "metrics": METRICS,
+            "baselines": {"bsonType": "object", "additionalProperties": METRICS},
+            "feature_importance": {"bsonType": "array", "items": {
+                "bsonType": "object", "required": ["feature", "importance"],
+                "properties": {"feature": {"bsonType": "string"}, "importance": {"bsonType": NUM}}}},
+        },
+    }
+}
+
 VALIDATORS = {"events": EVENT_VALIDATOR, "matches": MATCH_VALIDATOR, "scouting_reports": REPORT_VALIDATOR,
-              "activity_feed": ACTIVITY_VALIDATOR}
+              "activity_feed": ACTIVITY_VALIDATOR, "ml_models": MODEL_VALIDATOR}
 
 INDEXES: dict[str, list[IndexModel]] = {
     "events": [
@@ -195,11 +230,19 @@ INDEXES: dict[str, list[IndexModel]] = {
                    default_language="english"),
         IndexModel([("player.tm_id", ASCENDING), ("created_at", DESCENDING)], name="player_created"),
         IndexModel([("author.user_id", ASCENDING), ("updated_at", DESCENDING)], name="author_updated"),
+        IndexModel([("author.club_id", ASCENDING), ("visibility", ASCENDING), ("updated_at", DESCENDING)],
+                   name="club_visibility_updated"),
         IndexModel([("tags", ASCENDING)], name="tags"),
         IndexModel([("verdict", ASCENDING), ("overall", DESCENDING)], name="verdict_overall"),
         # a retried POST with the same Idempotency-Key finds the report it already created
         IndexModel([("author.user_id", ASCENDING), ("idempotency.key", ASCENDING)], name="author_idempotency",
                    unique=True, partialFilterExpression={"idempotency.key": {"$exists": True}}),
+    ],
+    "ml_models": [
+        # at most one active version per model name (partial unique index)
+        IndexModel([("name", ASCENDING)], name="one_active_per_name", unique=True,
+                   partialFilterExpression={"active": True}),
+        IndexModel([("name", ASCENDING), ("created_at", DESCENDING)], name="name_created"),
     ],
     "player_docs": [
         IndexModel([("club.id", ASCENDING)], name="club"),
@@ -218,8 +261,7 @@ CAPPED = {"activity_feed": {"size": 2 * 1024 * 1024, "max": 5000}}
 # collections users create content in. Only the synchronisation worker may change the
 # collections derived from PostgreSQL or from the StatsBomb import.
 WEB_ROLE, SYNC_ROLE = "scoutbase_web", "scoutbase_sync"
-WEB_WRITES = {"scouting_reports": ["insert", "update", "remove"], "activity_feed": ["insert"],
-              "benchmark_runs": ["insert"]}
+WEB_WRITES = {"scouting_reports": ["insert", "update", "remove"], "activity_feed": ["insert"]}
 SYNC_WRITES = {"player_docs": ["insert", "update", "remove"], "teammate_graph": ["insert", "update", "remove"],
                "events": ["update"], "matches": ["update"], "player_match_stats": ["update"],
                "player_profiles": ["update"], "scouting_reports": ["update"], "activity_feed": ["insert"],

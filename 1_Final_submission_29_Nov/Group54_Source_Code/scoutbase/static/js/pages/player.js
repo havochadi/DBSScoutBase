@@ -4,23 +4,20 @@ import { lineTime, chartBox, bars } from '../charts.js';
 import { eventProfile } from './_event.js';
 import { openReportEditor } from './_report.js';
 import { requireLogin } from '../app.js';
+import { verdictChip, aiRange, statusPill, addToShortlist, contractText, POSITION_ROLE, ROLE_LABEL } from '../recruit.js';
 
 export async function render(root, id) {
   const p = await api.get(`/api/players/${id}`);
   const body = h('div');
   const senior = (p.national_teams || []).find(n => n.is_senior);
-  const watchBtn = h('button', { class: `btn ${p.on_watchlist ? '' : 'primary'}` }, p.on_watchlist ? '★ Watching' : '☆ Watchlist');
-  watchBtn.onclick = async () => {
-    if (!requireLogin('Sign in to keep a private watchlist (protected by row-level security).')) return;
-    if (p.on_watchlist) { await api.del(`/api/watchlist/${id}`); p.on_watchlist = false; toast('Removed from watchlist'); }
-    else { await api.post('/api/watchlist', { player_id: Number(id), priority: 2 }); p.on_watchlist = true; toast('Added to your watchlist'); }
-    watchBtn.textContent = p.on_watchlist ? '★ Watching' : '☆ Watchlist';
-    watchBtn.className = `btn ${p.on_watchlist ? '' : 'primary'}`;
-  };
+  // shortlist status for the signed-in user's club (row-level security decides what is visible)
+  const watchBtn = p.is_own_player ? h('span', { class: 'pill brand' }, `Your player`)
+    : p.target ? h('a', { class: 'btn', href: '#/shortlist', title: 'On your club’s shortlist' }, 'On shortlist: ', statusPill(p.target.status))
+      : h('button', { class: 'btn primary', onclick: () => addToShortlist({ ...p, player_id: Number(id) }, { onDone: () => window.dispatchEvent(new HashChangeEvent('hashchange')) }) }, '+ Shortlist');
   const cmpInput = h('input', { placeholder: 'Compare with…', style: { width: '190px' } });
 
   root.append(
-    h('div', { class: 'crumbs' }, h('a', { href: '#/players' }, 'Players'), ' / ', p.name),
+    h('div', { class: 'crumbs' }, h('a', { href: '#/recruit' }, 'Find targets'), ' / ', p.name),
     h('div', { class: 'card', style: { marginBottom: '16px' } },
       h('div', { class: 'profile-head' },
         avatar(p.name, p.image_url, true),
@@ -36,7 +33,8 @@ export async function render(root, id) {
         h('div', { class: 'facts' },
           h('div', { class: 'fact' }, h('small', {}, 'Scoutbase rating'), h('div', {}, rating(p.rating))),
           h('div', { class: 'fact' }, h('small', {}, 'Market value'), h('b', {}, fmt.eur(p.market_value_eur))),
-          h('div', { class: 'fact' }, h('small', {}, 'Peak value'), h('b', {}, fmt.eur(p.peak_value_eur))),
+          h('div', { class: 'fact' }, h('small', {}, 'AI fair value'), h('b', {}, fmt.eur(p.ai_value_eur)), ' ', verdictChip(p.value_verdict)),
+          h('div', { class: 'fact' }, h('small', {}, 'Contract'), h('b', {}, fmt.date(p.contract_expires))),
           h('div', { class: 'fact' }, h('small', {}, `Value rank among ${{ Goalkeeper: 'goalkeepers', Defender: 'defenders', Midfield: 'midfielders', Attack: 'forwards' }[p.position_group] || 'players'}`),
             h('b', {}, p.value_rank_in_group ? `#${fmt.num(p.value_rank_in_group)}` : '–')),
           h('div', { class: 'fact' }, h('small', {}, 'Senior caps'), h('b', {}, senior ? `${senior.caps} (${senior.goals} g)` : '–'))),
@@ -50,10 +48,9 @@ export async function render(root, id) {
     (it) => { location.hash = `#/compare/${id},${it.value}`; });
 
   const t = tabs([
-    { key: 'overview', label: 'Overview' }, { key: 'career', label: 'Career' }, { key: 'transfers', label: 'Transfers' },
-    { key: 'injuries', label: 'Injuries' }, { key: 'teammates', label: 'Teammates' },
-    { key: 'events', label: 'Event data' }, { key: 'similar', label: 'Similar players' }, { key: 'reports', label: 'Scouting reports' },
-  ], 'overview', (k) => show(k));
+    { key: 'recruitment', label: 'Recruitment' }, { key: 'overview', label: 'Value & profile' }, { key: 'career', label: 'Career' },
+    { key: 'events', label: 'Event data' }, { key: 'similar', label: 'Cheaper alternatives' }, { key: 'reports', label: 'Scouting reports' },
+  ], 'recruitment', (k) => show(k));
   root.append(t.el, body);
 
   async function show(key) {
@@ -61,10 +58,77 @@ export async function render(root, id) {
     const el = await PANELS[key](id, p);
     clear(body).appendChild(el);
   }
-  await show('overview');
+  await show('recruitment');
+}
+
+// Dressing-room references: who in the club's squad has played with him (recursive CTE over
+// 852,422 teammate links, intersected with the squad; shared spells from overlapping date ranges).
+async function vouchCard(id) {
+  const r = await api.get(`/api/insights/links/${id}`).catch(() => null);
+  if (!r) return null;
+  const direct = r.links.filter(l => l.depth === 1), second = r.links.filter(l => l.depth === 2);
+  return card('Who in your squad can vouch for him?', {
+    sub: 'teammate_network(): a recursive CTE over 852,422 teammate links, intersected with your squad', engine: 'pg' },
+  direct.length ? h('ul', { class: 'refs' }, direct.map(l => h('li', {}, linkPlayer(l.player_id, l.name),
+    h('span', { class: 'muted' }, ` ${l.position}`),
+    (l.shared || []).map(sc => h('small', { class: 'block muted' }, `together at ${sc.name}, ${String(sc.since).slice(0, 4)}–${String(sc.until).slice(0, 4)}`)))))
+    : h('p', { class: 'muted' }, 'Nobody in your squad has played with him.'),
+  second.length ? h('div', {}, h('small', { class: 'muted' }, `${second.length} more know one of his former teammates: `),
+    h('div', { class: 'chips' }, second.slice(0, 12).map(l => h('span', { class: 'pill', title: `via ${l.via_name}` }, `${l.name} · via ${l.via_name}`)))) : null);
 }
 
 const PANELS = {
+  // Should we buy him? The AI valuation and what drives it, his contract and fitness, and how he
+  // compares with the club's current option in his role.
+  async recruitment(id, p) {
+    const role = POSITION_ROLE[p.position] || POSITION_ROLE[p.position_group];
+    const [ai, needs] = await Promise.all([
+      api.get(`/api/ai/players/${id}`).catch(() => null),
+      auth.user && auth.user.club_id ? api.get('/api/club/needs').catch(() => null) : null,
+    ]);
+    const need = needs && role ? needs.find(n => n.role_code === role) : null;
+    const v = ai && ai.valuation, why = ai && ai.explanation;
+    const valueCard = card('AI fair value', { sub: 'gradient-boosted model; price outside the calibrated 80% range is flagged', engine: 'both',
+      right: h('a', { class: 'btn sm ghost', href: '#/ai' }, 'About the model →') },
+    v ? h('div', {},
+      h('div', { class: 'row', style: { gap: '22px', marginBottom: '12px' } },
+        h('div', {}, h('small', { class: 'muted' }, 'Market price'), h('div', { class: 'hero' }, fmt.eur(v.market_value_eur))),
+        h('div', {}, h('small', { class: 'muted' }, 'AI fair value'), h('div', { class: 'hero' }, fmt.eur(v.predicted_eur))),
+        h('div', {}, verdictChip(v.verdict), h('small', { class: 'block muted' }, `fair value ÷ price ×${fmt.num(v.fair_ratio, 2)}`))),
+      aiRange({ low: v.low_eur, predicted: v.predicted_eur, high: v.high_eur, market: v.market_value_eur }))
+      : empty('No AI valuation: only players with a current market value are scored.'));
+    const driversCard = why ? card('What drives his value', {
+      sub: `compared with a typical ${why.peers.position || 'player'}${why.peers.league ? ' in the ' + why.peers.league : ''} (valued ${fmt.eur(why.peer_value_eur)} by the model): the change when each group is set to that typical player’s values`,
+      engine: 'pg' },
+    h('div', { class: 'drivers' }, why.drivers.filter(d => Math.abs(d.effect_pct) >= 1).map(d => {
+      const w = Math.min(100, Math.abs(Math.log(1 + d.effect_pct / 100)) / Math.log(4) * 100);
+      return h('div', { class: 'driver' }, h('span', {}, d.group),
+        h('div', { class: 'driver-track' }, h('i', { class: d.effect_pct >= 0 ? 'up' : 'down', style: { width: `${w / 2}%` } })),
+        h('b', { class: d.effect_pct >= 0 ? 'delta-up' : 'delta-down' }, `${d.effect_pct >= 0 ? '+' : ''}${fmt.num(d.effect_pct, 0)}%`));
+    })), h('p', { class: 'muted small' }, 'One group at a time, so the effects overlap rather than add up. These are associations the model learned from the market, not causes (players who play a lot also get injured more). Computed live from the saved model.')) : null;
+    const fit = card('Fit for your squad', { sub: need ? `club_needs(): your ${ROLE_LABEL[role].toLowerCase()} options` : 'sign in as club staff to compare with your squad', engine: 'pg' },
+      need ? h('dl', { class: 'kv' },
+        h('dt', {}, 'Role'), h('dd', {}, ROLE_LABEL[role]),
+        h('dt', {}, 'Your best there'), h('dd', {}, need.best_name ? [linkPlayer(need.best_player_id, need.best_name), ' ', rating(need.best_rating)] : 'nobody'),
+        h('dt', {}, 'Him'), h('dd', {}, rating(p.rating), need.best_rating ? h('span', { class: p.rating > need.best_rating ? 'delta-up' : 'delta-down' },
+          `  ${p.rating > need.best_rating ? '+' : ''}${p.rating - need.best_rating} vs your best`) : null),
+        h('dt', {}, 'League benchmark'), h('dd', {}, need.benchmark ?? '–'),
+        h('dt', {}, 'Need score'), h('dd', {}, `${need.need_score}/100`, need.reasons.length ? h('small', { class: 'block muted' }, need.reasons.join('; ')) : null))
+        : empty(p.is_own_player ? 'He already plays for your club.' : 'Sign in as club staff to see how he would fit.'),
+      need && !p.is_own_player ? h('a', { class: 'panel-link', href: `#/recruit?role=${role}` }, `Compare with other ${ROLE_LABEL[role].toLowerCase()} targets`, '→') : null);
+    const deal = card('Deal factors', { engine: 'pg' }, h('dl', { class: 'kv' },
+      h('dt', {}, 'Age'), h('dd', {}, `${p.age} ${p.age <= 23 ? '(resale value ahead)' : p.age >= 30 ? '(little resale value)' : '(peak years)'}`),
+      h('dt', {}, 'Contract'), h('dd', {}, fmt.date(p.contract_expires), ' · ', contractText(ai && ai.features && ai.features.contract_months !== null ? Math.round(ai.features.contract_months) : null)),
+      h('dt', {}, 'Fitness'), h('dd', {}, p.currently_injured ? h('span', { class: 'status bad' }, 'injured now') : 'available',
+        ` · ${fmt.num(p.days_missed_3y ?? 0)} days out in 3 years`),
+      h('dt', {}, 'Value trend'), h('dd', {}, p.eur_per_month === null || p.eur_per_month === undefined ? '–' :
+        h('span', { class: p.eur_per_month >= 0 ? 'delta-up' : 'delta-down' }, `${p.eur_per_month >= 0 ? '+' : ''}${fmt.eur(p.eur_per_month)} per month`)),
+      h('dt', {}, 'Last 2 seasons'), h('dd', {}, p.recent_apps ? `${p.recent_apps} apps · ${p.recent_goals} goals · ${p.recent_assists} assists` : '–'),
+      h('dt', {}, 'Agent'), h('dd', {}, p.agent_name || '–')));
+    const refs = !p.is_own_player && auth.user && auth.user.club_id ? await vouchCard(id) : null;
+    return h('div', { class: 'grid g2' }, valueCard, fit, driversCard || deal, driversCard ? deal : h('div'), refs);
+  },
+
   async overview(id, p) {
     const data = await api.get(`/api/players/${id}/values`);
     const { wrap, canvas } = chartBox(300);
@@ -132,42 +196,9 @@ const PANELS = {
         ], d.seasons)));
   },
 
-  async transfers(id) {
-    const rows = await api.get(`/api/players/${id}/transfers`);
-    return card('Transfer history', { sub: 'v_transfer_feed view', engine: 'pg' }, table([
-      { label: 'Date', render: r => fmt.date(r.transfer_date) }, { label: 'Season', render: r => fmt.season(r.season_start) },
-      { label: 'From', render: r => linkClub(r.from_club_id, r.from_club) }, { label: 'To', render: r => linkClub(r.to_club_id, r.to_club) },
-      { label: 'Type', key: 'kind' }, { label: 'Age', align: 'r', key: 'age_at_transfer' },
-      { label: 'Fee', align: 'r', render: r => r.fee_eur ? fmt.eur(r.fee_eur) : (r.kind === 'Transfer' ? 'free / undisclosed' : '–') },
-      { label: 'Value then', align: 'r', render: r => fmt.eur(r.market_value_eur) },
-      { label: 'Fee ÷ value', align: 'r', render: r => r.fee_to_value ? `${r.fee_to_value}×` : '–' },
-    ], rows));
-  },
-
-  async injuries(id) {
-    const d = await api.get(`/api/players/${id}/injuries`);
-    return h('div', { class: 'grid g3' },
-      card('By type', { engine: 'pg' }, table([{ label: 'Injury', key: 'injury' }, { label: 'Times', align: 'r', key: 'times' },
-        { label: 'Days', align: 'r', key: 'days' }], d.by_type, { empty: 'No injuries recorded.' })),
-      h('div', { class: 'span2' }, card('Injury log', { engine: 'pg' }, table([
-        { label: 'Injury', key: 'injury' }, { label: 'From', render: r => fmt.date(r.from_date) }, { label: 'Until', render: r => fmt.date(r.end_date) },
-        { label: 'Days', align: 'r', key: 'days_missed' }, { label: 'Games', align: 'r', key: 'games_missed' }], d.injuries, { empty: 'Clean bill of health.' }))));
-  },
-
-  async teammates(id, p) {
-    const rows = await api.get(`/api/players/${id}/teammates`);
-    return h('div', { class: 'grid' },
-      card('Most productive partnerships', { sub: 'self-referencing many-to-many (teammate_links), both directions', engine: 'pg',
-        right: h('a', { class: 'btn sm', href: `#/network?from=${id}` }, 'Six degrees →') },
-        table([{ label: 'Teammate', render: r => linkPlayer(r.player_id, r.name) }, { label: 'Position', key: 'position' },
-          { label: 'Club now', key: 'club' }, { label: 'Joint goals', align: 'r', key: 'joint_goal_participation' },
-          { label: 'Minutes together', align: 'r', render: r => fmt.num(r.minutes_together) },
-          { label: 'Points / game', align: 'r', key: 'ppg' }], rows)));
-  },
-
   async events(id) {
     const d = await api.get(`/api/players/${id}/events`);
-    return eventProfile(d, { onMatch: true });
+    return eventProfile(d, { onMatch: false });
   },
 
   async similar(id, p) {

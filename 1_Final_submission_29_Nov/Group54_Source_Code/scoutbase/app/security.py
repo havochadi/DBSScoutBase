@@ -20,10 +20,12 @@ _bearer = HTTPBearer(auto_error=False)
 ROLE_RANK = {"anonymous": 0, "scout": 1, "manager": 2, "admin": 3}
 
 
-def issue_token(user_id: int, username: str, role: str) -> str:
+def issue_token(user_id: int, username: str, role: str, club_id: int | None = None) -> str:
+    """club_id is the VERIFIED club only; it scopes MongoDB content (club activity, team
+    reports). PostgreSQL never trusts it: row-level security looks the membership up itself."""
     s = settings()
     now = datetime.now(timezone.utc)
-    payload = {"sub": str(user_id), "usr": username, "role": role, "iat": now,
+    payload = {"sub": str(user_id), "usr": username, "role": role, "club": club_id, "iat": now,
                "exp": now + timedelta(hours=s.jwt_hours)}
     return jwt.encode(payload, s.jwt_secret, algorithm="HS256")
 
@@ -33,7 +35,7 @@ def _decode(token: str) -> Principal:
         data = jwt.decode(token, settings().jwt_secret, algorithms=["HS256"])
     except jwt.PyJWTError as exc:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session") from exc
-    return Principal(user_id=int(data["sub"]), username=data["usr"], role=data["role"])
+    return Principal(user_id=int(data["sub"]), username=data["usr"], role=data["role"], club_id=data.get("club"))
 
 
 def optional_user(cred: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> Principal:

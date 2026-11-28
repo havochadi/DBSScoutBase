@@ -15,7 +15,7 @@ def test_admin_endpoints_require_admin_role(client, manager, admin, url):
 
 
 @pytest.mark.parametrize("name", ["partition_pruning", "trigram_search", "paid_transfers", "time_machine",
-                                  "rls_squads", "mongo_zone", "mongo_text", "mongo_player"])
+                                  "rls_plans", "target_finder", "mongo_zone", "mongo_text", "mongo_player"])
 def test_explain_plans(client, admin, name):
     assert data(client.get(f"/api/admin/explain/{name}", headers=admin))
 

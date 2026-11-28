@@ -37,15 +37,18 @@ GROUPS = {   # name: (header colour, tint, tables)
     "Players, careers and the market": ("#fde2d6", "#fef6f2", [
         "players", "player_citizenships", "market_valuations", "transfers", "player_club_spells",
         "player_season_stats", "injuries", "national_team_careers", "teammate_links"]),
-    "Squad builder": ("#dcefdc", "#f4faf4", ["formations", "slot_roles", "position_fit", "formation_slots",
-                                             "formation_links", "squads", "squad_players"]),
-    "Users, audit and synchronisation": ("#ece4f5", "#f8f5fb", ["app_users", "watchlist", "audit_log", "app_settings",
+    "Recruitment: pipeline and transfer plans": ("#dcefdc", "#f4faf4", [
+        "pipeline_transitions", "targets", "target_events", "transfer_plans", "plan_slots", "plan_departures",
+        "formations", "slot_roles", "position_fit", "formation_slots"]),
+    "AI fair value": ("#e3f1f4", "#f5fafb", ["ai_valuations"]),
+    "Users, audit and synchronisation": ("#ece4f5", "#f8f5fb", ["app_users", "audit_log", "app_settings",
                                                                  "idempotency_keys", "sync_outbox"]),
     "Links to MongoDB (StatsBomb ids)": ("#f3ecd2", "#fbf8ee", ["sb_player_links", "sb_team_links"]),
 }
 CORE = ["countries", "competitions", "clubs", "players", "player_citizenships", "market_valuations", "transfers",
-        "player_club_spells", "injuries", "teammate_links", "app_users", "squads", "squad_players",
-        "formations", "formation_slots", "watchlist", "sb_player_links"]
+        "player_club_spells", "injuries", "teammate_links", "app_users", "targets", "target_events",
+        "pipeline_transitions", "transfer_plans", "plan_slots", "plan_departures", "formation_slots",
+        "ai_valuations", "sb_player_links"]
 INTERESTING = ("range", "json", "citext", "[]", "position_group", "foot_type", "transfer_kind", "competition_kind",
                "national_state", "user_role", "eur", "season_year", "timestamp", "numeric", "boolean", "bytea", "uuid")
 TYPE_SHORT = {"character varying": "varchar", "timestamp with time zone": "timestamptz", "double precision": "float8",
@@ -150,8 +153,8 @@ def er_dot(cols, fks, partitions, tables, limit, title, fontsize=11, show_legend
               f'<TR><TD ALIGN="LEFT" COLSPAN="2">bar ... crow</TD><TD ALIGN="LEFT">one parent : zero-or-many children (1:N)</TD></TR>'
               f'<TR><TD ALIGN="LEFT" COLSPAN="2">dashed line</TD><TD ALIGN="LEFT">optional parent (nullable foreign key)</TD></TR>'
               f'<TR><TD ALIGN="LEFT" COLSPAN="2">bar ... bar</TD><TD ALIGN="LEFT">one-to-one (unique foreign key)</TD></TR>'
-              f'<TR><TD ALIGN="LEFT" COLSPAN="2">M:N</TD><TD ALIGN="LEFT">resolved by junction tables: player_citizenships, squad_players,<BR ALIGN="LEFT"/>'
-              f'watchlist, teammate_links (self M:N), national_team_careers, player_club_spells</TD></TR>'
+              f'<TR><TD ALIGN="LEFT" COLSPAN="2">M:N</TD><TD ALIGN="LEFT">resolved by junction tables: player_citizenships, targets (clubs x players),<BR ALIGN="LEFT"/>'
+              f'plan_slots, plan_departures, teammate_links (self M:N), national_team_careers, player_club_spells</TD></TR>'
               f'<TR><TD ALIGN="LEFT" COLSPAN="2">PK / FK</TD><TD ALIGN="LEFT">primary / foreign key column (bold = primary key)</TD></TR>'
               + areas + '</TABLE>>')
     if show_legend:
@@ -204,18 +207,24 @@ MONGO = [
         (0, "synced_at", "date")], "derived"),
     ("scouting_reports", "user documents · validated · text index", [
         (0, "_id", "ObjectId"), (0, "player", "{ tm_id, sb_id, name, position, deleted_at? }"),
-        (0, "author", "{ user_id, username }"), (0, "overall, potential", "int 1-10"),
+        (0, "author", "{ user_id, username, club_id }"), (0, "overall, potential", "int 1-10"),
         (0, "verdict", "'Sign' | 'Monitor' | 'Pass'"), (0, "summary, strengths, weaknesses", "string, [ string ]"),
         (0, "tags", "[ string ] (multikey index)"), (0, "ratings", "{ any_key: 1-10 } (flexible)"),
-        (0, "matches_watched", "array of { match_id, note, rating }"), (0, "visibility, source", "enum, enum"),
+        (0, "matches_watched", "array of { match_id, note, rating }"), (0, "visibility", "'team' (author's club) | 'private'"),
+        (0, "source", "'manual' | 'auto-draft'"),
         (0, "version, revisions", "int, array max 20 (one update pipeline)"), (0, "idempotency", "{ key, hash } (unique per author)"),
         (0, "created_at, updated_at", "date")], "app"),
     ("activity_feed", "capped: 2 MB / 5,000 docs · validated", [
-        (0, "ts", "date"), (0, "user, action", "string"), (0, "audience", "'public' | 'private'"),
+        (0, "ts", "date"), (0, "user, action", "string"), (0, "audience", "'public' | 'club' | 'private'"),
+        (0, "club_id", "int (required when audience = 'club')"),
         (0, "details", "object (any shape)")], "app"),
-    ("benchmark_runs", "live benchmark history", [
-        (0, "ts, user, workload", "date, string, string"), (0, "postgres, mongodb", "{ median_ms, p95_ms, … }"),
-        (0, "winner, speedup", "string, double")], "app"),
+    ("ml_models", "model registry · validated · one active per name", [
+        (0, "_id", "'fair-value-YYYYMMDD-HHMMSS'"), (0, "name, active", "string, bool (partial unique index)"),
+        (0, "algorithm", "{ type, library, params{}, quantiles[] }"),
+        (0, "training", "{ rows, folds, features[], feature_groups{} }"),
+        (0, "metrics, baselines", "{ r2_log, median_ape, coverage, … }"),
+        (0, "by_position_group, by_league_level", "array of { group, n, metrics }"),
+        (0, "feature_importance, calibration", "array, array"), (0, "residuals", "{ bin_edges_log[], counts[] }")], "app"),
 ]
 MONGO_COLOURS = {"src": ("#fde2d6", "#fef6f2"), "derived": ("#f3ecd2", "#fbf8ee"), "app": ("#dcefdc", "#f4faf4")}
 
@@ -244,7 +253,7 @@ def mongo_dot():
         out.append("}")
     out.append(f'pg [label=<<TABLE BORDER="1" COLOR="#2a78d6" CELLBORDER="0" CELLPADDING="6" BGCOLOR="#eef4fc">'
                f'<TR><TD><B>PostgreSQL</B></TD></TR><TR><TD>players · clubs · transfers<BR/>market_valuations · '
-               f'sb_player_links<BR/>sync_outbox → sync worker</TD></TR></TABLE>>];')
+               f'sb_player_links<BR/>targets · transfer_plans · ai_valuations<BR/>sync_outbox → sync worker</TD></TR></TABLE>>];')
     edges = [
         ("events", "matches", "match_id (reference)", "solid"),
         ("events", "player_match_stats", "$group → $out\n+ $lookup (xA)", "bold"),
@@ -252,7 +261,8 @@ def mongo_dot():
         ("pg", "player_docs", "outbox sync\n(json_build_object)", "dashed"),
         ("pg", "teammate_graph", "outbox sync\n(teammate_links)", "dashed"),
         ("teammate_graph", "teammate_graph", "$graphLookup", "solid"),
-        ("scouting_reports", "pg", "player.tm_id", "dashed"),
+        ("scouting_reports", "pg", "player.tm_id,\nauthor.club_id", "dashed"),
+        ("ml_models", "pg", "_id = ai_valuations.model_version", "dashed"),
         ("events", "pg", "player.tm_id (entity resolution)", "dashed"),
     ]
     for a, b, label, style in edges:

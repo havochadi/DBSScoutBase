@@ -312,4 +312,4 @@ export function pageHead(title, desc, ...actions) {
 }
 
 export function linkPlayer(id, name) { return h('a', { class: 'link', href: `#/player/${id}` }, name); }
-export function linkClub(id, name) { return id ? h('a', { class: 'link', href: `#/club/${id}` }, name) : (name || '–'); }
+export function linkClub(id, name) { return id ? h('a', { class: 'link', href: `#/squad?club=${id}`, title: 'Audit this squad' }, name) : (name || '–'); }

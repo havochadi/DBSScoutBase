@@ -114,9 +114,10 @@ def test_mongodb_outage_cannot_fail_a_committed_change(client, manager, pg_auto,
 
     monkeypatch.setattr(dbmod.Mongo, "write", mongo_down)
     name = f"pytest outage {uuid.uuid4().hex[:6]}"
-    r = client.post("/api/squads", headers=manager, json={"name": name, "formation_id": 1, "budget_eur": 5_000_000})
+    r = client.post("/api/plans", headers=manager, json={"name": name, "formation_id": 1, "budget_eur": 5_000_000,
+                                                         "start_from_squad": False})
     monkeypatch.undo()
-    sid = data(r)["squad_id"]                                  # 201: the change committed and says so
+    sid = data(r)["plan_id"]                                   # 201: the change committed and says so
     try:
         oid = pg_auto.execute("SELECT max(outbox_id) FROM sync_outbox WHERE topic = 'activity' "
                               "AND payload -> 'details' ->> 'name' = %s", (name,)).fetchone()[0]
@@ -131,7 +132,7 @@ def test_mongodb_outage_cannot_fail_a_committed_change(client, manager, pg_auto,
             mclient = sync.connect_mongo()
             sync.drain_until_empty(conn, mclient[settings().mongo_db])     # ... and succeeds once it is back
             entry = mdb.activity_feed.find_one({"_id": oid})
-            assert entry["action"] == "squad-created" and entry["details"]["name"] == name
+            assert entry["action"] == "plan-created" and entry["details"]["name"] == name
             # a crash after the MongoDB write but before marking the row delivered just retries it: no duplicate
             sync.deliver_activity(mclient[settings().mongo_db],
                                   [{"outbox_id": oid, "created_at": entry["ts"], "payload": {"action": "x",
@@ -142,7 +143,7 @@ def test_mongodb_outage_cannot_fail_a_committed_change(client, manager, pg_auto,
             conn.close()
             down.close()
     finally:
-        client.delete(f"/api/squads/{sid}", headers=manager)
+        client.delete(f"/api/plans/{sid}", headers=manager)
 
 
 def test_report_is_saved_even_if_its_activity_entry_fails(client, manager, mdb, monkeypatch):
@@ -164,18 +165,19 @@ def test_report_is_saved_even_if_its_activity_entry_fails(client, manager, mdb, 
 
 
 # ------------------------------------------------------------------ idempotent creation
-def test_squad_creation_is_idempotent(client, manager, pg_auto):
+def test_plan_creation_is_idempotent(client, manager, pg_auto):
     key = {"Idempotency-Key": f"pytest-{uuid.uuid4()}"}
-    body = {"name": f"pytest idem {uuid.uuid4().hex[:6]}", "formation_id": 1, "budget_eur": 5_000_000}
-    first = data(client.post("/api/squads", headers={**manager, **key}, json=body))
-    retry = data(client.post("/api/squads", headers={**manager, **key}, json=body))
+    body = {"name": f"pytest idem {uuid.uuid4().hex[:6]}", "formation_id": 1, "budget_eur": 5_000_000,
+            "start_from_squad": False}
+    first = data(client.post("/api/plans", headers={**manager, **key}, json=body))
+    retry = data(client.post("/api/plans", headers={**manager, **key}, json=body))
     try:
         assert first == retry
-        assert pg_auto.execute("SELECT count(*) FROM squads WHERE name = %s", (body["name"],)).fetchone()[0] == 1
-        other = client.post("/api/squads", headers={**manager, **key}, json={**body, "budget_eur": 6_000_000})
+        assert pg_auto.execute("SELECT count(*) FROM transfer_plans WHERE name = %s", (body["name"],)).fetchone()[0] == 1
+        other = client.post("/api/plans", headers={**manager, **key}, json={**body, "budget_eur": 6_000_000})
         assert other.status_code == 422
     finally:
-        client.delete(f"/api/squads/{first['squad_id']}", headers=manager)
+        client.delete(f"/api/plans/{first['plan_id']}", headers=manager)
 
 
 def test_player_creation_is_idempotent(client, admin):
@@ -192,16 +194,29 @@ def test_player_creation_is_idempotent(client, admin):
 # ------------------------------------------------------------------ activity feed privacy
 def test_private_activity_is_not_public(client, manager, scout, synced):
     secret = f"pytest secret {uuid.uuid4().hex[:6]}"
-    sid = data(client.post("/api/squads", headers=scout, json={"name": secret, "formation_id": 1,
-                                                                "budget_eur": 5_000_000, "is_public": False}))["squad_id"]
+    pid = data(client.post("/api/plans", headers=manager, json={"name": secret, "formation_id": 1, "budget_eur": 5_000_000,
+                                                                "is_shared": False, "start_from_squad": False}))["plan_id"]
     try:
         synced()
         assert secret not in str(data(client.get("/api/activity?limit=50")))                 # anonymous
-        assert secret not in str(data(client.get("/api/activity?limit=50", headers=manager)))  # another user
-        assert secret in str(data(client.get("/api/activity?limit=50", headers=scout)))       # the owner
+        assert secret not in str(data(client.get("/api/activity?limit=50", headers=scout)))  # a colleague
+        assert secret in str(data(client.get("/api/activity?limit=50", headers=manager)))    # the owner
         assert all(a["audience"] == "public" for a in data(client.get("/api/activity?limit=50")))
     finally:
-        client.delete(f"/api/squads/{sid}", headers=scout)
+        client.delete(f"/api/plans/{pid}", headers=manager)
+
+
+def test_club_activity_reaches_colleagues_only(client, manager, scout, rival, synced):
+    name = f"pytest shared {uuid.uuid4().hex[:6]}"
+    pid = data(client.post("/api/plans", headers=manager, json={"name": name, "formation_id": 1, "budget_eur": 5_000_000,
+                                                                "start_from_squad": False}))["plan_id"]
+    try:
+        synced()
+        assert name in str(data(client.get("/api/activity?limit=50", headers=scout)))       # same club
+        assert name not in str(data(client.get("/api/activity?limit=50", headers=rival)))   # another club
+        assert name not in str(data(client.get("/api/activity?limit=50")))                  # anonymous
+    finally:
+        client.delete(f"/api/plans/{pid}", headers=manager)
 
 
 def test_logins_are_not_broadcast(client, synced):

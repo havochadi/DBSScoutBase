@@ -1,4 +1,4 @@
-INF2003 Database Systems - Group 54 - Scoutbase
+INF2003 Database Systems - Group 54 - Scoutbase: recruitment intelligence for football managers
 ================================================
 
 FIRST: make the source-code zip
@@ -37,8 +37,12 @@ Before submitting
       python -m etl.data_quality and rebuild the documents: Appendix E of the final
       report quotes these figures.
     - Record the video. The script (3_Working_files/Group54_Video_Script.pdf) runs about
-      9 min 40 s. Several slides changed in this update, and the speaker notes for
-      slides 5, 6, 12 and 16-18 were rewritten.
+      9 min 20 s. The app was restructured around a football manager's recruitment workflow
+      (squad audit, target finder, AI fair value, shortlist pipeline, transfer plans): slides
+      1, 2, 4-10, 13, 14 and 18 and their speaker notes changed. Before each take run
+      python -m etl.seed_demo --reset so the demo starts from the same state.
+    - The setup now also installs scikit-learn (requirements.txt) and trains the AI model
+      (about 1 minute); python -m etl.setup_all does both.
     - Confirm Appendix C (team contributions) and Appendix D (use of generative AI)
       in the final report.
     - Add student IDs to the covers if the module requires them.

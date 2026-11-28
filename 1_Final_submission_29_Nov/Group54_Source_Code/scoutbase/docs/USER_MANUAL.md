@@ -9,7 +9,8 @@ subtitle: "INF2003 Database Systems · Group 54"
 |---|---|
 | `app/` | FastAPI back end (Python). `routers/` has one module per area of the app. |
 | `static/` | Front end: HTML, CSS and JavaScript modules (no build step needed). |
-| `sql/` | PostgreSQL schema: types, tables, foreign keys, indexes, views, functions, triggers, security. |
+| `sql/` | PostgreSQL schema: types, tables, foreign keys, indexes, views, functions, triggers, the AI feature view and predictions (`08_ai.sql`), the recruitment layer (`09_recruitment.sql`), security. |
+| `ml/` | The AI fair-value model: feature preparation, training and evaluation (`python -m ml.train`), scoring and explanations. |
 | `mongo/` | MongoDB `$jsonSchema` validators, index definitions and aggregation pipelines. |
 | `etl/` | Data pipeline: download → clean → transform → load, player matching, demo data. |
 | `benchmarks/` | SQL-vs-NoSQL benchmark (workloads, runner, charts, latest results). |
@@ -103,7 +104,7 @@ cp .env.example .env               # Windows: copy .env.example .env
 | `PG_APP_USER` / `PG_APP_PASSWORD` | `scoutbase_app` / `scoutbase_app_pw` | least-privilege login used by the web app (created by the setup) |
 | `PG_ANALYST_PASSWORD` | `scoutbase_analyst_pw` | read-only login `scoutbase_analyst` for tools such as DBeaver |
 | `MONGO_ADMIN_URI` | `mongodb://root:rootpw@localhost:27017/?authSource=admin` | admin connection, used by the setup and the benchmark |
-| `MONGO_URI` | `mongodb://scoutbase_app:scoutbase_app_pw@localhost:27017/scoutbase?authSource=scoutbase` | the web app's user (role `scoutbase_web`, created by the setup): reads everything, writes only scouting reports, the activity feed and benchmark runs |
+| `MONGO_URI` | `mongodb://scoutbase_app:scoutbase_app_pw@localhost:27017/scoutbase?authSource=scoutbase` | the web app's user (role `scoutbase_web`, created by the setup): reads everything, writes only scouting reports and the activity feed |
 | `MONGO_SYNC_URI` | `mongodb://scoutbase_sync:scoutbase_sync_pw@localhost:27017/scoutbase?authSource=scoutbase` | the synchronisation worker's user (role `scoutbase_sync`): the only account that may change the collections derived from PostgreSQL (section 5.1) |
 | `MONGO_DB` | `scoutbase` | database name |
 | `SYNC_WORKER` | `1` | run the synchronisation worker inside the web app; `0` if you run `python -m etl.sync --watch` separately |
@@ -116,7 +117,7 @@ cp .env.example .env               # Windows: copy .env.example .env
 *MongoDB without authentication:* set `MONGO_ADMIN_URI`, `MONGO_URI` and `MONGO_SYNC_URI` to
 `mongodb://localhost:27017`.
 
-**Who can do what.** Row-level security in PostgreSQL enforces per-user rules (own squads, watchlists,
+**Who can do what.** Row-level security in PostgreSQL enforces per-user and per-club rules (own plans, the club's shortlist,
 admin-only writes) using the identity the web app puts in each transaction after checking the login
 token. PostgreSQL cannot check that identity itself: whoever has the `scoutbase_app` password can act
 as any user, so the policies protect against mistakes in the application's queries, not against a
@@ -134,24 +135,25 @@ This takes about 3–5 minutes and prints each step:
 
 | Step | What happens |
 |---|---|
-| 4/8 Load PostgreSQL | creates the `scoutbase` database, the roles and 31 tables (one of them split into 6 partitions), loads ≈6 million rows with `COPY`, reconciles club histories with the player profiles (section 10), then adds foreign keys, indexes, views, materialised views, functions, triggers and row-level security |
-| 5/8 Link players | matches StatsBomb players to Transfermarkt profiles (fuzzy name + nationality + club + age) |
-| 6/8 Load MongoDB | creates validated collections, loads 823,553 events and 233 matches, builds indexes, runs the aggregation pipelines that derive per-match stats, style profiles and player documents, creates the web and sync users |
-| 7/8 Benchmark copy | loads the same events into PostgreSQL (`bench` schema) for the SQL-vs-NoSQL comparison |
-| 8/8 Demo data | three example squads and a watchlist |
+| 4/9 Load PostgreSQL | creates the `scoutbase` database, the roles and 34 tables (one of them split into 6 partitions), loads ≈6 million rows with `COPY`, reconciles club histories with the player profiles (section 10), then adds foreign keys, indexes, views, materialised views, functions, triggers, the recruitment layer and row-level security, and the four demo accounts |
+| 5/9 Link players | matches StatsBomb players to Transfermarkt profiles (fuzzy name + nationality + club + age) |
+| 6/9 Load MongoDB | creates validated collections, loads 823,553 events and 233 matches, builds indexes, runs the aggregation pipelines that derive per-match stats, style profiles and player documents, creates the web and sync users |
+| 7/9 Benchmark copy | loads the same events into PostgreSQL (`bench` schema) for the SQL-vs-NoSQL comparison |
+| 8/9 AI model | trains and evaluates the fair-value model (about 1 minute, section 7.1); predictions go to PostgreSQL, the model card to MongoDB, the model file to `ml/artifacts/` |
+| 9/9 Demo data | Newcastle United's shortlist at several pipeline stages, two scouting reports, the transfer plan "Summer 2026 - plan A", and one Aston Villa target |
 
 Steps 1–3 (download, clean, transform) are skipped because the cleaned data is included in
 `data/processed/`. To rebuild everything from the original sources (≈1.2 GB download, internet needed):
 `python -m etl.setup_all --fresh`.
 
-The setup can be re-run at any time; it drops and rebuilds both databases - **including every squad and
+The setup can be re-run at any time; it drops and rebuilds both databases - **including every shortlist, transfer plan and
 scouting report users created**. To bring MongoDB's copies up to date without losing anything, use
 `python -m etl.sync --full` instead (section 5.1).
 
 ## 5.1 Keeping MongoDB in step with PostgreSQL
 
 MongoDB holds copies derived from PostgreSQL - `player_docs` (one document per player, used by the
-benchmark) and `teammate_graph` (used by *Six degrees*) - and links from the event data to PostgreSQL
+benchmark) and `teammate_graph` (used by the benchmark's graph workload) - and links from the event data to PostgreSQL
 players (`tm_id`). When an admin creates, edits, transfers, revalues or deletes a player, triggers write
 the change to an **outbox table** (`sync_outbox`) in the same transaction, and a worker inside the web
 app applies it to MongoDB within about a second:
@@ -180,91 +182,93 @@ python -m app                      # options: --port 8080   --host 0.0.0.0
 
 Open **http://localhost:8000** in your browser. Stop the server with `Ctrl+C`.
 
-Everything can be browsed without logging in. Sign in (top right) to build squads, keep a watchlist,
-write scouting reports and run live benchmarks. Demo accounts — password `Scoutbase2003!`:
+Public data (player pages, the AI valuations, any club's squad audit and target list)
+can be browsed without signing in. A club's own working data — its shortlist, transfer plans, scouting reports
+and activity — is private to its staff. The home page has a one-click **"Try it as Newcastle United's
+manager"** button. Demo accounts — password `Scoutbase2003!`:
 
-| Username | Role | Can do |
-|---|---|---|
-| `admin` | admin | everything, plus the Admin page (create/edit/delete players, record transfers, audit log, query plans); sees every squad |
-| `manager` | manager | own squads (two public demo squads), watchlist, scouting reports, live benchmarks |
-| `scout` | scout | same as manager; owns the private "U21 Wonderkids" squad (invisible to others) |
+| Username | Role | Club | Can do |
+|---|---|---|---|
+| `manager` | manager | Newcastle United | everything a club needs: shortlist (all moves, including opening negotiations and closing deals), transfer plans (owns "Summer 2026 - plan A"), scouting reports, live benchmarks |
+| `scout` | scout | Newcastle United | adds targets and moves them up to *shortlisted*; writes reports; reads the manager's shared plans but cannot change them or create plans |
+| `rival` | manager | Aston Villa | a different club: sees none of Newcastle's shortlist, plans, reports or activity (and vice versa) |
+| `admin` | admin | – | the Admin page (create/edit/delete players, record transfers, audit log, query plans); sees all clubs' data |
 
-New users can register from the sign-in dialog (they get the *scout* role).
+New users can register from the sign-in dialog, naming the club they work for. They become a *scout* there, but
+the membership is **unverified**: they can analyse the squad and build their own targets, while the club's shared
+shortlist and plans stay hidden until an admin verifies them (`set_user_club()`).
 
 # 7. Using Scoutbase
 
-The left sidebar groups the pages. Every page has an **Under the hood** button (top bar): it lists
-each database query the page ran — engine, statement, parameters, rows and time in milliseconds.
-The **Theme** button switches between dark and light mode.
+Scoutbase is a tool for a club's manager and scouts, so the interface has six tabs that follow the decision:
+**Office → Squad audit → Find targets → Shortlist → Plans**, and **Reports**. Player names open the player page.
+Every page has an **Under the hood** button: it lists each database query the page ran — engine, statement,
+parameters, rows and time in milliseconds. The ◐ button switches between light and dark.
 
-**Dashboard.** Headline numbers from both databases, a dream XI, the biggest deals of the season, the
-fastest risers by market value, the expected-goals (xG) leaders and a live activity feed (a capped
-MongoDB collection). The feed shows public activity to everyone; activity on private squads and
-reports, and logins, is shown only to the user concerned (and to admins).
+**Office (home).** Signed in: your club at a glance — squad value against its AI fair value, average age, expiring
+contracts, live targets, the plan's remaining budget, the four biggest needs (each opens the target finder), the
+best-value targets for the biggest need, the pipeline by stage, sell candidates and the club's activity. Signed
+out: what Scoutbase does, the AI model's current bargains, and the one-click demo sign-in.
 
-**Players.** Search with typos ("mbape", "bellingam"), filter by position, league, nationality, age,
-value and foot, sort by rating, value or age. Tick players to compare them side by side.
+**Squad audit.** Every player under contract (including those out on loan) with age, rating, role last season
+(key player / rotation / squad player / fringe), market value against the AI fair value, contract and
+plain-language flags (contract ending, aged 31+, injury-prone, sell-high, barely played, value falling). Above it:
+the **needs analysis** — a need score from 0 to 100 for each of ten roles, built from five explained parts (quality
+gap to a top-quarter side in your league, thin cover, ageing first choices, expiring contracts, injuries); the **age
+profile** (age against starts, peak years shaded); **when contracts run out**; and **sell candidates**. *Audit
+another club* analyses any club (club names elsewhere in the app open this page too).
 
-**Player page.** Tabs: *Overview* (profile, market-value history, how the rating is built, momentum
-and availability), *Career* (season-by-season statistics with totals), *Transfers*, *Injuries*,
-*Teammates* (most productive partnerships), *Event data* (when the player appears in the StatsBomb
-matches: shot map with xG, pass map, heatmap, per-90 radar and percentiles), *Similar players*
-("Moneyball": same playing style, lower price) and *Scouting reports*. Add the player to your watchlist
-from here.
+**Find targets.** Choose the role (ordered by need), the limits — maximum fee, age, league level, contract ending
+within 12 months, priced below the AI range — and the priorities: six weights or a preset (*Balanced*, *Win now*,
+*Moneyball*, *Build for the future*). *Plays like* adds style similarity to a reference player (MongoDB). Each row
+shows the price against the AI range, contract, fitness, the latest scouting-report verdict and the score as a bar
+coloured by component. **+ Shortlist** adds the player to your club's pipeline.
 
-**Clubs / club page.** Clubs by squad value; a club page shows the current squad, the transfer balance
-by season, record signings and sales, and a **time machine**: pick any date to see who was at the club
-on that day.
+**Shortlist.** The club's targets on a board: *Identified → Scouting → Shortlisted → Negotiating → Signed*, or
+*Rejected*. Buttons offer only the moves your role may make, and the database enforces the same rules (a scout cannot
+open negotiations; negotiations need a maximum fee). ✎ edits priority, role, maximum fee and notes; the history icon
+shows every move, which only a database trigger can write.
 
-**Transfer market.** Fee volume by season, the biggest deals, club spending, where the money flows
-between leagues, median market value by age, value momentum (rising and falling players), bargains and
-overpays, best investments, super-agents and contracts expiring within 12 months.
+**Plans.** A manager creates a transfer plan (name, formation, budget, shared or private), optionally starting
+from the current squad. Click a slot for candidates from your squad, your shortlist and the market within the money
+left, or place anyone (the database decides). A player from another club is a **signing**, priced at your bid, the
+shortlist's maximum fee or his market value. **Leaves…** sells, loans or releases a player; a sale's fee becomes
+money the plan can spend. The plan shows signings, sales, net spend, what is left, and whether it fixes the weak
+spots. Changing the formation re-seats everyone in one transaction; an out-of-date page cannot overwrite a newer
+version; a planned player who is later transferred elsewhere flags the plan.
 
-**Squad builder.** Create a squad (name, formation, budget, maximum players per club, public or
-private). Click a slot on the pitch to get suggestions that fit the position, or search for any player.
-The database rejects signings that break a rule — wrong position, over budget, too many players from one
-club — and the message explains why. The budget counts what each player cost **at signing**; later
-changes to the player's market value do not affect it (the summary shows the squad's value today
-separately). A transfer or a position change after signing can still make a player break the club limit
-or no longer fit the slot: such changes are allowed, but the squad is then flagged with a warning that
-lists the problem (fix it by releasing or replacing the player, or by raising the per-club limit).
-Lines between players show chemistry (same club, league or
-nationality). *Auto-fill XI* builds the best eleven that fits the budget; *Auto-fill U21* does the same
-for young players. Changing the formation keeps your players and re-seats them. Every lineup change
-raises the squad's version, so saving settings from an out-of-date page is refused with a request to
-reload.
+**Reports.** Your club's scouting reports (MongoDB): full-text search, filters, create / edit / delete your own; each
+edit keeps the previous values in a revision history. *Team* reports are read by your club's staff, *private* ones
+only by you.
 
-**Watchlist.** Players you follow, with priority, notes, current value, value trend per month since
-you added them, contract and rating.
+**Player page.** Tabs: **Recruitment** — market price against the AI range, what drives his value compared with a
+typical player in the same position and league, fit for your squad, deal factors, and *who in your squad can vouch
+for him*; **Value & profile** (value history with transfers, profile, momentum); **Career** (season by season,
+ROLLUP totals); **Event data** (shot map, pass map, heatmap and per-90 radar, for players in the StatsBomb matches);
+**Cheaper alternatives** (similar playing style within a budget); **Scouting reports**. **+ Shortlist** (or the
+target's current stage) and *Compare with…* are at the top. *About the model* opens the AI model page: accuracy
+against two baselines, what drives value, calibration and the market's most mispriced players.
 
-**Match centre.** Pick a tournament and a match to see the score, lineups, shot map with expected
-goals (xG), pass network, heatmap and the full event list.
+**Admin** (shown only to the `admin` account) is data maintenance, not part of the manager's tool: player CRUD,
+atomic transfers, valuations, the audit log, database statistics and query plans. After a transfer or a player
+edit it says how many transfer plans became out of date.
 
-**Zone lab.** Drag a rectangle on the pitch and choose event types (shots, passes, carries …):
-every matching event from all 233 matches is returned by a MongoDB geospatial query, with a
-breakdown by event type and outcome and the most active players in that zone.
+## 7.1 The AI fair-value model
 
-**Leaderboards.** Top players by xG, expected assists, progressive passes, pressures, interceptions
-and more — totals or per 90 minutes, filtered by position group and competition.
+```bash
+python -m ml.train                # retrain and publish (about 1 minute)
+python -m ml.train --no-publish   # evaluate only, write nothing
+```
 
-**Six degrees.** Choose two players to see the shortest chain of teammates between them and the clubs
-where each pair played together. *Engine duel* runs the same network question in both databases.
-
-**Scouting reports.** Search reports (full-text), filter by verdict or tag, and create, edit or delete
-your own. Each edit keeps the previous values in a revision history (the last 20). An edit and its
-revision entry are one atomic update, so two people editing at once never lose a value from the history;
-if the report changed since you opened it, saving is refused and you are asked to reload.
-
-**Benchmark lab.** Run any benchmark workload live (sign-in required) and read the full results of the
-last `python -m benchmarks.run`: latency, throughput, bulk load, single-row updates, index ablation,
-storage and query plans.
-
-**Admin** (admin only). Tabs: *Players* (create, edit and delete; see what a delete would cascade to;
-try to delete a club to see the foreign key refuse it), *Record transfer* (one atomic database function
-updates the player, club history, value and transfer list; plus adding a market valuation, which shows
-the partition that stored it), *Audit log*, *Activity feed*, *Database stats*, *Query plans* and
-*Maintenance* (refresh the analytics views). After a transfer or a player edit the message says how many
-users' squads it pushed into a rule violation (they are flagged, not changed).
+The model predicts log(market value) from 31 features engineered in the SQL view `v_player_features`: age,
+position, height, foot, playing time and goals/assists over three seasons, European games, international caps,
+contract length, injuries, and the level of the player's club and league. The club and league levels leave the
+player's own value out, so his price cannot leak into his own prediction. Training uses scikit-learn's
+`HistGradientBoostingRegressor` (median, 10th and 90th percentile models) with 5-fold cross-validation; every
+stored prediction for a training player is *out-of-fold* (made by a model that never saw him). The 80% range is
+widened by conformal calibration so that it covers 80% of players the model has not seen. Predictions are written
+to `ai_valuations` (PostgreSQL), the model card to `ml_models` (MongoDB), the model to `ml/artifacts/`. When an admin
+changes a player, the synchronisation worker re-scores him with the saved model.
 
 # 8. Running the tests
 
@@ -272,8 +276,10 @@ users' squads it pushed into a rule violation (they are flagged, not changed).
 python -m pytest -q
 ```
 
-198 tests cover every API endpoint, the squad rules (including players who change after signing and
-concurrent signings), optimistic concurrency, row-level security, validation and injection defences,
+207 tests cover every API endpoint, the transfer-plan rules (budget net of sales, positions, departures, players who
+change after planning, concurrent signings), the pipeline state machine and its role rules, the append-only
+history, optimistic concurrency, club-scoped row-level security, the AI model (no target leakage, accuracy against
+the baselines, calibrated intervals, re-scoring after an edit), validation and injection defences,
 the MongoDB validators and account privileges, report revisions under concurrent edits, the PostgreSQL →
 MongoDB synchronisation and behaviour during a MongoDB outage, idempotent creation, the privacy of the
 activity feed, and that both engines return identical results for every benchmark query. The databases
@@ -285,8 +291,8 @@ must be built (section 5). Tests clean up after themselves (about 20 seconds).
 python -m benchmarks.run --repeat 3     # about 10 minutes; or --quick for a 1-minute smoke test
 ```
 
-Results go to `benchmarks/results/` (`latest.json` and five PNG charts) and appear on the Benchmark lab
-page. `latest.json` records the machine, the exact server versions and settings, the client drivers
+Results go to `benchmarks/results/` (`latest.json` and five PNG charts), which the report and slides quote.
+`latest.json` records the machine, the exact server versions and settings, the client drivers
 and, after the run, how much memory each engine actually used - results hold for that configuration
 only. Both engines are configured with the same cache size, but configured cache is not total memory:
 PostgreSQL also reads through the operating system's file cache, so compare the recorded usage too.

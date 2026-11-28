@@ -16,7 +16,7 @@ export async function render(root) {
   const mine = h('input', { type: 'checkbox', onchange: () => { st.mine = mine.checked; load(); } });
 
   root.append(
-    pageHead('Scouting reports', 'Reports are MongoDB documents: nested ratings, arrays of strengths and tags, an embedded revision history capped with $push/$slice, a weighted text index for search, and $jsonSchema validation at write time.',
+    pageHead('Scouting reports', 'Your club’s reports on its targets - internal: a team report is read only by your club’s staff, a private one only by you. Reports are MongoDB documents: nested ratings, arrays of strengths and tags, an embedded revision history capped with $push/$slice, a weighted text index for search, and $jsonSchema validation at write time.',
       h('button', { class: 'btn primary', onclick: () => { if (requireLogin('Sign in to write scouting reports.')) openReportEditor({ onSaved: load }); } }, '+ New report')),
     h('div', { class: 'filters' }, field('Search', q), field('Verdict', verdict),
       auth.user ? h('label', { class: 'row tight', style: { height: '34px' } }, mine, 'Only mine') : null),

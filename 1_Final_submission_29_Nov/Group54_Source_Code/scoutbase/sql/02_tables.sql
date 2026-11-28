@@ -261,15 +261,20 @@ CREATE TABLE IF NOT EXISTS sb_team_links (
 );
 
 -- ------------------------------------------------------ application (OLTP) data
+-- Club staff: every manager or scout works for one club (the recruiting club). The club is
+-- declared at registration; club_verified is set by an admin and is what grants access to the
+-- club's SHARED recruitment data (shortlist, shared transfer plans) - see 11_security.sql.
 CREATE TABLE IF NOT EXISTS app_users (
-    user_id            INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    username           CITEXT NOT NULL UNIQUE CHECK (username ~ '^[A-Za-z0-9_.]{3,30}$'),
-    display_name       TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 60),
-    password_hash      TEXT NOT NULL CHECK (password_hash LIKE '$2%'),   -- bcrypt only
-    role               user_role NOT NULL DEFAULT 'scout',
-    favourite_club_id  INTEGER,                   -- FK -> clubs
-    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    last_login_at      TIMESTAMPTZ
+    user_id        INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    username       CITEXT NOT NULL UNIQUE CHECK (username ~ '^[A-Za-z0-9_.]{3,30}$'),
+    display_name   TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 60),
+    password_hash  TEXT NOT NULL CHECK (password_hash LIKE '$2%'),   -- bcrypt only
+    role           user_role NOT NULL DEFAULT 'scout',
+    club_id        INTEGER,                       -- FK -> clubs: the club this person works for
+    club_verified  BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_login_at  TIMESTAMPTZ,
+    CHECK (club_id IS NOT NULL OR NOT club_verified)     -- nothing to verify without a club
 );
 
 CREATE TABLE IF NOT EXISTS formations (
@@ -305,61 +310,8 @@ CREATE TABLE IF NOT EXISTS formation_slots (
     PRIMARY KEY (formation_id, slot_code)
 );
 
--- adjacency between slots, used by the chemistry model
-CREATE TABLE IF NOT EXISTS formation_links (
-    formation_id  SMALLINT NOT NULL,
-    slot_a        TEXT NOT NULL,
-    slot_b        TEXT NOT NULL,
-    PRIMARY KEY (formation_id, slot_a, slot_b),
-    CHECK (slot_a < slot_b)                        -- store each undirected edge once
-);
-
-CREATE TABLE IF NOT EXISTS squads (
-    squad_id      INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    owner_id      INTEGER NOT NULL,                -- FK -> app_users
-    name          TEXT NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 60),
-    formation_id  SMALLINT NOT NULL,               -- FK -> formations
-    budget_eur    eur NOT NULL CHECK (budget_eur BETWEEN 1000000 AND 3000000000),
-    max_per_club  SMALLINT NOT NULL DEFAULT 3 CHECK (max_per_club BETWEEN 1 AND 11),
-    is_public     BOOLEAN NOT NULL DEFAULT FALSE,
-    notes         TEXT CHECK (length(notes) <= 1000),
-    version       INTEGER NOT NULL DEFAULT 1,      -- optimistic concurrency control
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (owner_id, name),
-    UNIQUE (squad_id, formation_id)                -- target of the composite FK below
-);
-
--- formation_id is functionally dependent on squad_id alone (a partial dependency on the
--- key (squad_id, slot_code), so this table is deliberately not in 2NF): the redundant copy
--- is what lets the composite foreign key fk_sp_slot prove that the slot belongs to the
--- squad's own formation, and fk_sp_squad (squad_id, formation_id) keeps the copy equal to
--- squads.formation_id (ON UPDATE CASCADE), so the redundancy cannot drift.
-CREATE TABLE IF NOT EXISTS squad_players (
-    squad_id      INTEGER  NOT NULL,
-    formation_id  SMALLINT NOT NULL,
-    slot_code     TEXT     NOT NULL,
-    player_id     INTEGER  NOT NULL,               -- FK -> players
-    -- acquisition cost: the player's market value when he was signed, set by
-    -- t_squad_player_rules and never re-priced; the budget rule counts this
-    cost_eur      eur      NOT NULL,
-    is_captain    BOOLEAN  NOT NULL DEFAULT FALSE,
-    added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (squad_id, slot_code),
-    UNIQUE (squad_id, player_id)                   -- a player appears once per squad
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_one_captain_per_squad
-    ON squad_players (squad_id) WHERE is_captain;
-
--- many-to-many: users <-> players they are tracking
-CREATE TABLE IF NOT EXISTS watchlist (
-    user_id    INTEGER NOT NULL,
-    player_id  INTEGER NOT NULL,
-    priority   SMALLINT NOT NULL DEFAULT 3 CHECK (priority BETWEEN 1 AND 5),
-    note       TEXT CHECK (length(note) <= 500),
-    added_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, player_id)
-);
+-- (the recruitment tables - targets, the pipeline state machine and transfer plans - are in
+--  09_recruitment.sql; AI valuations are in 08_ai.sql)
 
 -- Transactional outbox for PostgreSQL -> MongoDB synchronisation. Rows are written in the
 -- SAME transaction as the change they describe (by triggers, and by the API for activity
@@ -381,7 +333,7 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
 CREATE INDEX IF NOT EXISTS ix_outbox_pending ON sync_outbox (outbox_id) WHERE processed_at IS NULL;
 
 -- A retried POST that carries the same Idempotency-Key gets the first response back
--- instead of creating a second squad or player.
+-- instead of creating a second transfer plan or player.
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     user_id       INTEGER NOT NULL,               -- FK -> app_users
     key           TEXT NOT NULL CHECK (length(key) BETWEEN 8 AND 100),

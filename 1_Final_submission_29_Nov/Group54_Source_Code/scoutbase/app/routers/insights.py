@@ -1,13 +1,12 @@
-"""Cross-database features: each endpoint combines PostgreSQL and MongoDB."""
+"""Recruitment evidence: playing-style alternatives (MongoDB similarity, priced from PostgreSQL)
+and dressing-room references (recursive CTE over the teammate graph)."""
 from __future__ import annotations
 
-import time
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from fastapi import APIRouter, HTTPException, Query
-
-from app import sync
-from app.db import mongo, pg
+from app.db import Principal, mongo, pg
 from app.responses import ok
+from app.security import optional_user
 from mongo import pipelines as P
 
 router = APIRouter(prefix="/api/insights", tags=["insights"])
@@ -51,70 +50,37 @@ def similar(player_id: int, max_value: int | None = Query(None, ge=0), same_grou
                "features": me["vector_features"], "similar": out})
 
 
-@router.get("/path")
-def teammate_path(source: int = Query(alias="from"), target: int = Query(alias="to")):
-    """Six degrees of separation through shared dressing rooms (bidirectional BFS in SQL)."""
-    with pg(timeout_ms=20000) as db:
-        path = db.val("SELECT teammate_path(%s, %s, 3)", (source, target),
-                      label="teammate_path(): bidirectional BFS with two recursive CTEs")
-        if not path:
-            return ok({"path": None, "hops": None})
-        steps = db.all("""
-            SELECT u.ord, p.player_id, p.name, p.position, c.name AS club, p.market_value_eur
-            FROM unnest(%s::int[]) WITH ORDINALITY AS u(player_id, ord)
-            JOIN players p ON p.player_id = u.player_id
-            LEFT JOIN clubs c ON c.club_id = p.current_club_id
-            ORDER BY u.ord""", (path,), label="resolve path ids (unnest WITH ORDINALITY)")
-        # for each hop: the shared club(s) - overlapping spells at the same club (range && operator)
-        for a, b in zip(steps, steps[1:]):
-            shared = db.all("""
-                SELECT DISTINCT c.name, greatest(lower(s1.during), lower(s2.during)) AS since
-                FROM player_club_spells s1
-                JOIN player_club_spells s2 ON s2.club_id = s1.club_id AND s2.during && s1.during
-                JOIN clubs c ON c.club_id = s1.club_id
-                WHERE s1.player_id = %s AND s2.player_id = %s AND NOT c.is_pseudo
-                ORDER BY since DESC LIMIT 2""", (a["player_id"], b["player_id"]),
-                            label="shared clubs: overlapping date ranges (&&)")
-            b["via"] = shared
-    return ok({"path": steps, "hops": len(steps) - 1})
-
-
-@router.get("/network/{player_id}")
-def network_duel(player_id: int, depth: int = Query(2, ge=1, le=3)):
-    """Same graph question answered by both engines: who is within N teammate-hops?
-    PostgreSQL: recursive CTE   |   MongoDB: $graphLookup"""
-    t = time.perf_counter()
-    with pg(timeout_ms=30000) as db:
-        sql_rows = db.all("SELECT player_id, depth, via FROM teammate_network(%s, %s) WHERE depth > 0",
-                          (player_id, depth), label="recursive CTE (teammate_network)")
-    sql_ms = (time.perf_counter() - t) * 1000
-    t = time.perf_counter()
-    res = mongo().agg("teammate_graph", [
-        {"$match": {"_id": player_id}},
-        {"$graphLookup": {"from": "teammate_graph", "startWith": "$mates", "connectFromField": "mates",
-                          "connectToField": "_id", "as": "reach", "maxDepth": depth - 1, "depthField": "d"}},
-        {"$project": {"reach._id": 1, "reach.d": 1, "reach.name": 1}},
-    ], label="$graphLookup (teammate_graph)")
-    mongo_ms = (time.perf_counter() - t) * 1000
-    reach = [r for r in (res[0]["reach"] if res else []) if r["_id"] != player_id]
-    by_depth_sql: dict[int, int] = {}
-    for r in sql_rows:
-        by_depth_sql[r["depth"]] = by_depth_sql.get(r["depth"], 0) + 1
-    by_depth_mongo: dict[int, int] = {}
-    for r in reach:
-        by_depth_mongo[r["d"] + 1] = by_depth_mongo.get(r["d"] + 1, 0) + 1
-    # small sample of the ego network for visualisation (depth 1 + strongest depth-2 links)
-    first = [r["player_id"] for r in sql_rows if r["depth"] == 1][:30]
-    with pg() as db:
-        names = {r["player_id"]: r for r in db.all("""
-            SELECT player_id, name, position_group, market_value_eur FROM players WHERE player_id = ANY(%s)""",
-            (first + [player_id],), label="names for the ego-network sample")}
-        sync_status = sync.status(db)
-    edges = [{"a": player_id, "b": pid} for pid in first]
-    return ok({
-        "postgres": {"ms": round(sql_ms, 1), "reachable": len(sql_rows), "by_depth": by_depth_sql},
-        # teammate_graph is a copy of teammate_links: the answers can differ while changes are pending
-        "mongodb": {"ms": round(mongo_ms, 1), "reachable": len(reach), "by_depth": by_depth_mongo,
-                    "copy_current": sync_status["current"]},
-        "sample": {"nodes": list(names.values()), "edges": edges, "center": player_id},
-    })
+@router.get("/links/{player_id}")
+def squad_links(player_id: int, club: int | None = None, user: Principal = Depends(optional_user)):
+    """Dressing-room references: who in a club's squad has played WITH this target (1 hop), or
+    with one of his teammates (2 hops)? A recursive CTE walks the teammate graph from the target;
+    the result is intersected with the club's current players, and each direct link is explained
+    by their overlapping spells at the same club (range && operator)."""
+    with pg(user, timeout_ms=20000) as db:
+        club_id = club or db.val("SELECT app_home_club()", label="the user's club")
+        if club_id is None:
+            raise HTTPException(400, "Choose a club (sign in as club staff, or pass ?club=)")
+        rows = db.all("""
+            SELECT n.player_id, n.depth, n.via, p.name, coalesce(p.position, p.position_group::text) AS position,
+                   v.name AS via_name, vc.name AS via_club, r.rating
+            FROM teammate_network(%(target)s, 2) n
+            JOIN players p ON p.player_id = n.player_id
+            LEFT JOIN players v ON v.player_id = n.via AND n.depth = 2
+            LEFT JOIN clubs vc ON vc.club_id = v.current_club_id
+            LEFT JOIN mv_player_ratings r ON r.player_id = p.player_id
+            WHERE n.depth > 0 AND p.current_club_id = %(club)s
+            ORDER BY n.depth, r.rating DESC NULLS LAST""", {"target": player_id, "club": club_id},
+                      label="teammate_network() (recursive CTE) intersected with the club's squad")
+        for r in rows:
+            if r["depth"] == 1:
+                r["shared"] = db.all("""
+                    SELECT DISTINCT c.name, greatest(lower(s1.during), lower(s2.during)) AS since,
+                           least(coalesce(upper(s1.during), data_as_of()), coalesce(upper(s2.during), data_as_of())) AS until
+                    FROM player_club_spells s1
+                    JOIN player_club_spells s2 ON s2.club_id = s1.club_id AND s2.during && s1.during
+                    JOIN clubs c ON c.club_id = s1.club_id
+                    WHERE s1.player_id = %s AND s2.player_id = %s AND NOT c.is_pseudo
+                    ORDER BY since DESC LIMIT 2""", (player_id, r["player_id"]),
+                                     label="where they played together: overlapping date ranges (&&)")
+        target = db.one("SELECT player_id, name FROM players WHERE player_id = %s", (player_id,), label="target")
+    return ok({"target": target, "club_id": club_id, "links": rows})

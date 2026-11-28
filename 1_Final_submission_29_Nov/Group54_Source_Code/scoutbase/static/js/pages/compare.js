@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { h, fmt, card, table, rating, linkPlayer, linkClub, pageHead } from '../ui.js';
 import { radar, chartBox } from '../charts.js';
 import { FEATURE_LABEL } from './_event.js';
+import { verdictChip, aiRange } from '../recruit.js';
 
 const KEYS = ['np_xg', 'xa', 'key_passes', 'progressive_passes', 'progressive_carries', 'dribbles_won', 'pressures',
   'tackles_won', 'interceptions', 'aerials_won'];
@@ -20,7 +21,10 @@ export async function render(root, ids) {
   const facts = [
     metric('Club', r => linkClub(r.current_club_id, r.club_name)), metric('Position', r => r.position),
     metric('Age', r => r.age), metric('Nationality', r => r.nationality),
-    metric('Market value', r => fmt.eur(r.market_value_eur)), metric('Peak value', r => fmt.eur(r.peak_value_eur)),
+    metric('Market value', r => fmt.eur(r.market_value_eur)),
+    metric('AI fair value', r => h('span', {}, fmt.eur(r.ai_value_eur), ' ', verdictChip(r.value_verdict))),
+    metric('AI 80% range', r => aiRange({ low: r.ai_low_eur, predicted: r.ai_value_eur, high: r.ai_high_eur, market: r.market_value_eur }, { compact: true })),
+    metric('Peak value', r => fmt.eur(r.peak_value_eur)),
     metric('Scoutbase rating', r => rating(r.rating)), metric('Form percentile', r => r.form_pct !== null && r.form_pct !== undefined ? fmt.pct(r.form_pct) : '–'),
     metric('Last 2 seasons: goals', r => r.recent_goals), metric('Last 2 seasons: assists', r => r.recent_assists),
     metric('G+A per appearance', r => r.ga_per_app), metric('Senior caps', r => r.caps),
@@ -28,7 +32,7 @@ export async function render(root, ids) {
     metric('Contract until', r => fmt.date(r.contract_expires)),
   ];
   root.append(
-    pageHead('Compare players', 'Relational facts from PostgreSQL side by side with style percentiles from MongoDB.'),
+    pageHead('Compare targets', 'Shortlisted players side by side: price and AI fair value, output, fitness and contract from PostgreSQL; playing style from MongoDB.'),
     h('div', { class: 'grid g2' },
       card('Head to head', { engine: 'pg' }, table([{ label: '', key: 'metric' },
         ...rows.map((r, i) => ({ label: r.name, render: x => x[`p${i}`], title: r.name }))], facts)),

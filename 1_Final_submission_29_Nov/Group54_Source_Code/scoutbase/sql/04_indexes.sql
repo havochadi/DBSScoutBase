@@ -42,7 +42,6 @@ CREATE INDEX IF NOT EXISTS ix_cs_comp_season  ON club_seasons (competition_id, s
 CREATE INDEX IF NOT EXISTS ix_tl_teammate     ON teammate_links (teammate_id);
 
 -- application tables ----------------------------------------------------------
-CREATE INDEX IF NOT EXISTS ix_squads_owner   ON squads (owner_id);
-CREATE INDEX IF NOT EXISTS ix_sp_player      ON squad_players (player_id);
-CREATE INDEX IF NOT EXISTS ix_wl_player      ON watchlist (player_id);
+CREATE INDEX IF NOT EXISTS ix_users_club     ON app_users (club_id);
 CREATE INDEX IF NOT EXISTS ix_audit_table_ts ON audit_log (table_name, changed_at DESC);
+-- (indexes of the recruitment tables are in 09_recruitment.sql)

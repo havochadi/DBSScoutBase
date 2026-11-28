@@ -8,3 +8,6 @@ __pycache__/
 
 # Local configuration (copy .env.example to .env); the submission ships only the template
 .env
+
+# AI model artifact: rebuilt by python -m etl.setup_all (or python -m ml.train)
+1_Final_submission_29_Nov/Group54_Source_Code/scoutbase/ml/artifacts/
