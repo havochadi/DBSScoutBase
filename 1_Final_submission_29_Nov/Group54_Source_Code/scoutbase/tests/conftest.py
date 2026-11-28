@@ -102,6 +102,18 @@ def temp_plan(client, manager):
     client.delete(f"/api/plans/{plan_id}", headers=manager)
 
 
+# throw-away players whose delete was refused at the end of their test (e.g. still a departure in
+# a plan that is torn down after them); retried once every test has finished
+_LEFTOVER_PLAYERS: list[int] = []
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _sweep_leftover_players(client, admin):
+    yield
+    for pid in _LEFTOVER_PLAYERS:
+        client.delete(f"/api/admin/players/{pid}", headers=admin)
+
+
 @pytest.fixture
 def make_player(client, admin):
     """Create throw-away players through the admin API (deleted again afterwards), so tests
@@ -117,7 +129,8 @@ def make_player(client, admin):
 
     yield make
     for pid in created:
-        client.delete(f"/api/admin/players/{pid}", headers=admin)
+        if client.delete(f"/api/admin/players/{pid}", headers=admin).status_code >= 400:
+            _LEFTOVER_PLAYERS.append(pid)
 
 
 @pytest.fixture
