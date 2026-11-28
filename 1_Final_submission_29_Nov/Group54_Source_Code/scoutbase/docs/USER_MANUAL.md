@@ -201,12 +201,14 @@ shortlist and plans stay hidden until an admin verifies them (`set_user_club()`)
 # 7. Using Scoutbase
 
 Scoutbase is a tool for a club's manager and scouts, so the interface has six tabs that follow the decision:
-**Office → Squad audit → Find targets → Shortlist → Plans**, and **Reports**. Player names open the player page.
-Every page has an **Under the hood** button: it lists each database query the page ran — engine, statement,
-parameters, rows and time in milliseconds. The ◐ button switches between light and dark.
+**Office → Squad audit → Find targets → Shortlist → Plans**, and **Reports**, plus **SQL vs NoSQL**, which compares
+the two engines. Player names open the player page. Every page has an **Under the hood** button: it lists each
+database query the page ran — engine, statement, parameters, rows and time in milliseconds. The **DB details**
+switch next to it labels every panel with the engine that serves it and the query behind it (off by default, to
+keep the pages uncluttered). The ◐ button switches between light and dark.
 
-**Office (home).** Signed in: your club at a glance — squad value against its AI fair value, average age, expiring
-contracts, live targets, the plan's remaining budget, the four biggest needs (each opens the target finder), the
+**Office (home).** Signed in: your club at a glance — squad value against its AI fair value, expiring contracts,
+active targets and the plan's remaining budget, the three biggest needs (each opens the target finder), the
 best-value targets for the biggest need, the pipeline by stage, sell candidates and the club's activity. Signed
 out: what Scoutbase does, the AI model's current bargains, and the one-click demo sign-in.
 
@@ -215,12 +217,14 @@ out: what Scoutbase does, the AI model's current bargains, and the one-click dem
 plain-language flags (contract ending, aged 31+, injury-prone, sell-high, barely played, value falling). Above it:
 the **needs analysis** — a need score from 0 to 100 for each of ten roles, built from five explained parts (quality
 gap to a top-quarter side in your league, thin cover, ageing first choices, expiring contracts, injuries); the **age
-profile** (age against starts, peak years shaded); **when contracts run out**; and **sell candidates**. *Audit
+profile** (age against starts, peak years shaded); **when contracts run out**; **transfer spending by season**
+(spent and raised per season with the all-time totals, from one GROUPING SETS pass over every transfer); and
+**sell candidates**. *Audit
 another club* analyses any club (club names elsewhere in the app open this page too).
 
 **Find targets.** Choose the role (ordered by need), the limits — maximum fee, age, league level, contract ending
-within 12 months, priced below the AI range — and the priorities: six weights or a preset (*Balanced*, *Win now*,
-*Moneyball*, *Build for the future*). *Plays like* adds style similarity to a reference player (MongoDB). Each row
+within 12 months, priced below the AI range — and the priorities: a preset (*Balanced*, *Win now*, *Moneyball*,
+*Build for the future*) or, under *More filters and custom weights*, six sliders. *Plays like* adds style similarity to a reference player (MongoDB). Each row
 shows the price against the AI range, contract, fitness, the latest scouting-report verdict and the score as a bar
 coloured by component. **+ Shortlist** adds the player to your club's pipeline.
 
@@ -243,11 +247,17 @@ only by you.
 
 **Player page.** Tabs: **Recruitment** — market price against the AI range, what drives his value compared with a
 typical player in the same position and league, fit for your squad, deal factors, and *who in your squad can vouch
-for him*; **Value & profile** (value history with transfers, profile, momentum); **Career** (season by season,
-ROLLUP totals); **Event data** (shot map, heatmap and per-90 radar, for players in the StatsBomb matches);
+for him* (the recursive CTE's answer, cross-checked by MongoDB's $graphLookup when DB details is on); **Value & profile** (value history with transfers, profile, momentum); **Career** (season by season,
+ROLLUP totals); **Event data** (shot map, heatmap, per-90 radar, match log and his team's passing network in any match of the
+log, for players in the StatsBomb matches);
 **Cheaper alternatives** (similar playing style within a budget); **Scouting reports**. **+ Shortlist** (or the
 target's current stage) and *Compare with…* are at the top. *About the model* opens the AI model page: accuracy
 against two baselines, what drives value, calibration and the market's most mispriced players.
+
+**SQL vs NoSQL.** The benchmark from section 9 in the app: median latency of nine questions asked of both engines
+on the same data, throughput, writes, storage and the query plans that explain the differences. *Run it live*
+runs any of the questions on both engines from the browser; each run is stored in MongoDB (`benchmark_runs`) and
+summarised with `$group` under *Live run history*.
 
 **Admin** (shown only to the `admin` account) is data maintenance, not part of the manager's tool: player CRUD,
 atomic transfers, valuations, the audit log, database statistics and query plans. After a transfer or a player
@@ -276,14 +286,15 @@ changes a player, the synchronisation worker re-scores him with the saved model.
 python -m pytest -q
 ```
 
-207 tests cover every API endpoint, the transfer-plan rules (budget net of sales, positions, departures, players who
+216 tests cover every API endpoint, the transfer-plan rules (budget net of sales, positions, departures, players who
 change after planning, concurrent signings), the pipeline state machine and its role rules, the append-only
 history, optimistic concurrency, club-scoped row-level security, the AI model (no target leakage, accuracy against
 the baselines, calibrated intervals, re-scoring after an edit), validation and injection defences,
 the MongoDB validators and account privileges, report revisions under concurrent edits, the PostgreSQL →
 MongoDB synchronisation and behaviour during a MongoDB outage, idempotent creation, the privacy of the
 activity feed, and that both engines return identical results for every benchmark query. The databases
-must be built (section 5). Tests clean up after themselves (about 20 seconds).
+must be built (section 5). Tests clean up after themselves (one to two minutes); before recording a demo, run
+`python -m etl.seed_demo --reset`, which also clears what the tests wrote to the club activity feed.
 
 # 9. Running the benchmark
 

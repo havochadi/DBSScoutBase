@@ -13,8 +13,9 @@ export async function render(root) {
     root.append(clubPrompt('Audit a squad', 'Pick any club to audit, or sign in as its manager.'));
     return;
   }
-  const [squad, needs, sells] = await Promise.all([
+  const [squad, needs, sells, money] = await Promise.all([
     api.get('/api/club/squad', { club }), api.get('/api/club/needs', { club }), api.get('/api/club/sell-candidates', { club }),
+    api.get('/api/club/finances', { club }).catch(() => null),
   ]);
   const own = auth.user && auth.user.club_id === club;
   const c = squad.club, s = squad.summary;
@@ -73,6 +74,23 @@ export async function render(root) {
     bars(contractBox.canvas, labels, [{ label: 'Market value', data: labels.map(l => years[l]) }], { yFormat: fmt.eur });
   }, 0);
 
+  // ---------------------------------------------------------------- transfer spending (GROUPING SETS)
+  if (money && money.seasons.length) {
+    const moneyBox = chartBox(260);
+    const tot = money.total, last = money.seasons[money.seasons.length - 1];
+    root.append(card('Transfer spending by season', {
+      sub: 'mv_club_finances: per-season and all-time rows from one GROUPING SETS pass over 838,737 transfers; running net by window function', engine: 'pg', style: { marginTop: '16px' } },
+    h('div', { class: 'money-summary' },
+      moneyFact('Spent', fmt.eur(tot.spent_eur), `${fmt.num(tot.arrivals)} arrivals, all time`),
+      moneyFact('Raised from sales', fmt.eur(tot.received_eur), `${fmt.num(tot.departures)} departures, all time`),
+      moneyFact('Net', fmt.eur(tot.net_eur), 'all time', tot.net_eur < 0 ? 'delta-down' : 'delta-up'),
+      moneyFact(`Last window (${fmt.season(last.season_start)})`, fmt.eur(last.net_eur), `spent ${fmt.eur(last.spent_eur)} · raised ${fmt.eur(last.received_eur)}`, last.net_eur < 0 ? 'delta-down' : 'delta-up')),
+    moneyBox.wrap));
+    setTimeout(() => bars(moneyBox.canvas, money.seasons.map(r => fmt.season(r.season_start)),
+      [{ label: 'Spent', data: money.seasons.map(r => r.spent_eur) }, { label: 'Raised from sales', data: money.seasons.map(r => r.received_eur) }],
+      { yFormat: fmt.eur }), 0);
+  }
+
   // ---------------------------------------------------------------- sell candidates
   root.append(card('Sell candidates', { sub: 'Market above the AI range, expiring contracts with a fee still attached, ageing and falling, or barely used', engine: 'pg', style: { marginTop: '16px' } },
     table([
@@ -100,6 +118,10 @@ export async function render(root) {
         r.flags.slice(0, 2).map(f => h('span', { class: `flag ${/sell|injur|falling/.test(f) ? 'warn' : ''}` }, f.split(':')[0].replace(/\s*\(.*\)/, ''))),
         r.flags.length > 2 ? h('span', { class: 'flag' }, `+${r.flags.length - 2}`) : null) : '' },
     ], rows)))));
+}
+
+function moneyFact(label, value, sub, cls = '') {
+  return h('div', {}, h('small', {}, label), h('b', { class: cls }, value), h('span', {}, sub));
 }
 
 function kpi(label, value, sub, tone = '') {

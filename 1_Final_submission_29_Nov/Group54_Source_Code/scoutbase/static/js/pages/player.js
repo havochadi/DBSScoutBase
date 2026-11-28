@@ -211,7 +211,7 @@ const PANELS = {
 
   async events(id) {
     const d = await api.get(`/api/players/${id}/events`);
-    return eventProfile(d, { onMatch: false });
+    return eventProfile(d, { onMatch: false, playerId: id });
   },
 
   async similar(id, p) {

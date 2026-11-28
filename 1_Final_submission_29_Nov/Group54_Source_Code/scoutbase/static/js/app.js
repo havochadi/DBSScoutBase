@@ -15,6 +15,7 @@ const ROUTES = [
   [/^#\/player\/(\d+)$/, 'player'],
   [/^#\/compare\/([\d,]+)$/, 'compare'],
   [new RegExp('^#\\/ai' + Q), 'ai'],
+  [/^#\/bench$/, 'bench'],
   [/^#\/admin$/, 'admin'],
 ];
 
@@ -28,7 +29,7 @@ const view = document.getElementById('view');
 let renderToken = 0;
 
 const TITLES = { '': 'Office', squad: 'Squad audit', recruit: 'Find targets', shortlist: 'Shortlist', plans: 'Transfer plans',
-  plan: 'Transfer plan', scouting: 'Scouting reports', player: 'Player', compare: 'Compare', ai: 'AI fair value', admin: 'Admin' };
+  plan: 'Transfer plan', scouting: 'Scouting reports', player: 'Player', compare: 'Compare', ai: 'AI fair value', bench: 'SQL vs NoSQL', admin: 'Admin' };
 function renderNav() {
   const section = (location.hash || '#/').split(/[/?]/)[1] || '';
   const parent = { plan: 'plans', player: 'recruit', compare: 'recruit', ai: 'recruit' };

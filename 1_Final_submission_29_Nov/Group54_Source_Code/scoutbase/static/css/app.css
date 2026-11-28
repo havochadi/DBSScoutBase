@@ -1088,3 +1088,18 @@ td .pill { margin-top: 3px; }
 .need.warm { border-color: var(--line); border-left-color: var(--warn); }
 .target-foot { font-size: 11px; }
 .kanban .target { gap: 9px; }
+/* squad audit: transfer spending */
+.money-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.money-summary > div { display: flex; flex-direction: column; gap: 3px; padding: 10px 14px; border-radius: 12px; background: var(--surface-2); min-width: 0; }
+.money-summary small { color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.money-summary b { font: 700 26px/1.05 var(--display); }
+.money-summary span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 860px) { .money-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* player: pass network next to the match log */
+tbody tr.selected td { background: var(--brand-soft); }
+.network-title { margin: -4px 0 8px; font-size: 13px; }
+/* SQL vs NoSQL page */
+.live-question { margin: 0 0 12px; color: var(--text-2); }
+.live-result { margin-top: 16px; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); }
+.live-result .muted.small { margin: 8px 0 0; }
+.kpi-strip + .tabs { margin-top: 4px; }

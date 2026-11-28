@@ -313,4 +313,5 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
     REFRESH MATERIALIZED VIEW CONCURRENTLY mv_player_ratings;
     REFRESH MATERIALIZED VIEW CONCURRENTLY mv_value_momentum;
+    REFRESH MATERIALIZED VIEW CONCURRENTLY mv_club_finances;
 END $$;

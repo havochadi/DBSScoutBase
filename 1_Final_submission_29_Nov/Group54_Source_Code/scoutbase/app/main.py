@@ -15,7 +15,7 @@ from pymongo import errors as mongo_errors
 
 from app import db, sync, trace
 from app.config import ROOT
-from app.routers import admin, ai, auth, insights, meta, plans, players, recruitment, scouting
+from app.routers import admin, ai, auth, bench, insights, meta, plans, players, recruitment, scouting
 
 # friendly messages for well-known constraints (the constraint name comes from PostgreSQL)
 CONSTRAINT_MESSAGES = {
@@ -106,7 +106,7 @@ async def mongo_error(_: Request, exc: mongo_errors.PyMongoError):
     return _json(500, {"error": str(exc)})
 
 
-for r in (meta, auth, recruitment, plans, ai, players, scouting, insights, admin):
+for r in (meta, auth, recruitment, plans, ai, players, scouting, insights, bench, admin):
     app.include_router(r.router)
 
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

@@ -29,8 +29,9 @@ matches). Two databases, each for the job it does best:
 | Why | integrity rules as triggers and constraints, joins, window functions, transactions, club-scoped row-level security | nested, variable-shaped event data; flexible, evolving documents; geospatial and text indexes; in-database similarity |
 
 The interface is deliberately small – six tabs: **Office · Squad audit · Find targets · Shortlist · Plans ·
-Reports**, plus player pages. Every page has an **"Under the hood"** drawer showing the exact SQL / MongoDB queries it
-ran, with timings.
+Reports**, plus player pages and **SQL vs NoSQL** (the benchmark, with live runs of any question on both engines).
+Every page has an **"Under the hood"** drawer showing the exact SQL / MongoDB queries it ran, with timings, and a
+**DB details** switch that labels each panel with its engine and query.
 
 ## What is in the databases
 
@@ -49,9 +50,9 @@ ran, with timings.
   (R² 0.88 on the log scale against 0.78 for ridge regression and 0.05 for a position-and-age baseline),
   conformal calibration so the 80% range really covers 80% of unseen players, out-of-fold predictions stored in
   PostgreSQL, and the model card in MongoDB. The sync worker re-scores a player an admin changes.
-- **Evidence on the player page** — event data from MongoDB (shot map, heatmap and per-90 radar from aggregation
+- **Evidence on the player page** — event data from MongoDB (shot map, heatmap, passing network and per-90 radar from aggregation
   pipelines), *cheaper alternatives* by playing style (cosine similarity computed inside MongoDB, priced from
-  PostgreSQL), and *who in your squad can vouch for him* (a recursive CTE over 852,422 teammate links).
+  PostgreSQL), and *who in your squad can vouch for him* (a recursive CTE over 852,422 teammate links, cross-checked against MongoDB's `$graphLookup`).
 - **Consistency across the two databases** — a transactional outbox and a retrying worker keep MongoDB's derived
   copies in step; nothing is lost when MongoDB is briefly down; idempotency keys stop duplicates.
 

@@ -23,7 +23,7 @@ GRANT SELECT ON countries, competitions, clubs, club_affiliations, agents, playe
                 player_season_stats, injuries, national_teams, national_team_careers,
                 teammate_links, club_seasons, sb_player_links, sb_team_links,
                 formations, slot_roles, position_fit, formation_slots, pipeline_transitions,
-                app_settings,
+                app_settings, mv_club_finances,
                 v_player_card, v_transfer_feed, v_injury_profile, v_player_features, v_value_gap,
                 ai_valuations, mv_player_ratings, mv_value_momentum
       TO scoutbase_app, scoutbase_readonly;

@@ -261,7 +261,8 @@ CAPPED = {"activity_feed": {"size": 2 * 1024 * 1024, "max": 5000}}
 # collections users create content in. Only the synchronisation worker may change the
 # collections derived from PostgreSQL or from the StatsBomb import.
 WEB_ROLE, SYNC_ROLE = "scoutbase_web", "scoutbase_sync"
-WEB_WRITES = {"scouting_reports": ["insert", "update", "remove"], "activity_feed": ["insert"]}
+WEB_WRITES = {"scouting_reports": ["insert", "update", "remove"], "activity_feed": ["insert"],
+              "benchmark_runs": ["insert"]}          # runs started from the Benchmark Lab page
 SYNC_WRITES = {"player_docs": ["insert", "update", "remove"], "teammate_graph": ["insert", "update", "remove"],
                "events": ["update"], "matches": ["update"], "player_match_stats": ["update"],
                "player_profiles": ["update"], "scouting_reports": ["update"], "activity_feed": ["insert"],

@@ -1,7 +1,8 @@
 // Shared rendering of a StatsBomb event-data profile (MongoDB documents).
-import { h, fmt, card, table, empty } from '../ui.js';
+import { h, clear, fmt, card, table, empty, spinner } from '../ui.js';
+import { api } from '../api.js';
 import { radar, chartBox, theme } from '../charts.js';
-import { pitch, shotMap, heatmap } from '../pitch.js';
+import { pitch, shotMap, heatmap, passNetwork } from '../pitch.js';
 
 export const FEATURE_LABEL = {
   np_xg: 'Non-penalty xG', shots: 'Shots', xa: 'Expected assists', key_passes: 'Key passes', passes: 'Passes',
@@ -14,7 +15,7 @@ const RADAR_KEYS = ['np_xg', 'xa', 'key_passes', 'progressive_passes', 'progress
   'pressures', 'tackles_won', 'interceptions', 'aerials_won'];
 const GK_KEYS = ['saves', 'passes', 'pass_pct', 'progressive_passes', 'recoveries', 'clearances', 'touches'];
 
-export function eventProfile(data, { onMatch } = {}) {
+export function eventProfile(data, { onMatch, playerId = null } = {}) {
   if (!data) return empty('No StatsBomb event data for this player — they did not appear in the five tournaments loaded (World Cup 2022, Euro 2024, Copa América 2024, AFCON 2023, Bundesliga 2023/24).');
   const p = data.profile;
   const keys = p.group === 'GK' ? GK_KEYS : RADAR_KEYS;
@@ -63,7 +64,26 @@ export function eventProfile(data, { onMatch } = {}) {
       { label: 'xA', align: 'r', render: r => fmt.num(r.stats.xa, 2) },
       { label: 'Prog P', align: 'r', render: r => r.stats.progressive_passes },
       { label: 'Press', align: 'r', render: r => r.stats.pressures },
-    ], data.matches));
+    ], data.matches, { onRowClick: playerId ? (r) => showNetwork(r) : null }));
+
+  // his team's passing structure in one match: a $facet pipeline over that match's events
+  const netBody = h('div');
+  const network = playerId && data.matches.length ? card('Team passing network', {
+    sub: 'click a match in the log · $facet over the match events: average positions (nodes) and passing pairs (lines)', subTech: true, engine: 'mongo' }, netBody) : null;
+  async function showNetwork(m) {
+    clear(netBody).append(spinner());
+    try {
+      const r = await api.get(`/api/players/${playerId}/matches/${m.match_id}/passnetwork`);
+      const pz = pitch();
+      passNetwork(pz.data, r.nodes, r.edges, t.pg, { highlight: r.sb_player_id, highlightLabel: data.profile.name.split(' ').slice(-1)[0] });
+      clear(netBody).append(
+        h('p', { class: 'network-title' }, h('b', {}, `${r.team.name} vs ${r.opponent}`), h('span', { class: 'muted' }, ` · ${r.competition} · ${r.date}`)),
+        h('div', { class: 'pitch-wrap' }, pz.svg),
+        h('p', { class: 'muted small' }, `Completed passes until ${r.until_minute < 200 ? `the first substitution (${r.until_minute}′)` : 'full time'}; pairs with 3+ passes. `,
+          h('span', { class: 'swatch', style: { background: 'var(--mongo)' } }), `${data.profile.name.split(' ').slice(-1)[0]} highlighted.`));
+      for (const tr of log.querySelectorAll('tbody tr')) tr.classList.toggle('selected', tr.dataset.match === String(m.match_id));
+    } catch (e) { clear(netBody).append(empty(e.message)); }
+  }
   let heat = null;
   if (data.heatmap && data.heatmap.length) {
     const hz = pitch({ stripes: false });
@@ -78,6 +98,10 @@ export function eventProfile(data, { onMatch } = {}) {
     heat = card('Where he is on the ball', { sub: `${fmt.num(total)} events in 10 × 10-yard zones · aggregation pipeline ($floor + $group) in MongoDB`, subTech: true, engine: 'mongo' },
       h('div', { class: 'pitch-wrap' }, hz.svg));
   }
-  wrap.append(summary, ...(heat ? [heat, shots] : [shots]), per90, log);
+  if (network) {
+    [...log.querySelectorAll('tbody tr')].forEach((tr, i) => { tr.dataset.match = String(data.matches[i].match_id); });
+    showNetwork(data.matches[0]);
+  }
+  wrap.append(summary, ...(heat ? [heat, shots] : [shots]), per90, log, ...(network ? [network] : []));
   return wrap;
 }

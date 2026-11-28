@@ -65,7 +65,7 @@ export function heatmap(layer, cells, { cell = 10, color = 'var(--pg)' } = {}) {
 }
 
 /** Pass network: nodes at average pass location, edge width ~ passes between the pair. */
-export function passNetwork(layer, nodes, edges, color) {
+export function passNetwork(layer, nodes, edges, color, { highlight = null, highlightColor = 'var(--mongo)', highlightLabel = null } = {}) {
   const pos = Object.fromEntries(nodes.map(n => [n._id, n]));
   const maxE = Math.max(1, ...edges.map(e => e.n));
   for (const e of edges) {
@@ -78,11 +78,12 @@ export function passNetwork(layer, nodes, edges, color) {
   const maxN = Math.max(1, ...nodes.map(n => n.passes));
   for (const n of nodes) {
     const r = 1.4 + 2.2 * Math.sqrt(n.passes / maxN);
-    layer.appendChild(s('circle', { cx: n.x, cy: n.y, r, fill: color, stroke: 'var(--surface)', 'stroke-width': .5,
+    const me = highlight !== null && n._id === highlight;
+    layer.appendChild(s('circle', { cx: n.x, cy: n.y, r: me ? r + .6 : r, fill: me ? highlightColor : color, stroke: me ? 'var(--text)' : 'var(--surface)', 'stroke-width': me ? .6 : .5,
       onmousemove: (ev) => tooltip(ev, `<b>${esc(n.name)}</b>${n.passes} completed passes`), onmouseleave: hideTip }));
-    const last = (n.name || '').split(' ').slice(-1)[0];
+    const last = me && highlightLabel ? highlightLabel : (n.name || '').split(' ').slice(-1)[0];
     layer.appendChild(s('text', { x: n.x, y: n.y - r - 1, 'text-anchor': 'middle', 'font-size': 2.4,
-      fill: 'var(--text)', 'font-weight': 600, style: 'pointer-events:none' }, last));
+      fill: me ? highlightColor : 'var(--text)', 'font-weight': me ? 800 : 600, style: 'pointer-events:none' }, last));
   }
 }
 

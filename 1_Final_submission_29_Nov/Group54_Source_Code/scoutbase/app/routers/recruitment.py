@@ -79,6 +79,25 @@ def needs(club: int | None = Query(None, ge=1), user: Principal = Depends(option
     return ok(rows)
 
 
+@router.get("/club/finances")
+def club_finances(club: int | None = Query(None, ge=1), seasons: int = Query(10, ge=3, le=30),
+                  user: Principal = Depends(optional_user)):
+    """Transfer spending and income per season, with a running net (window function) and the
+    all-time totals row that GROUPING SETS produced in the same pass over 838,737 transfers."""
+    with pg(user) as db:
+        club_id = _club(db, user, club)
+        rows = db.all("""
+            SELECT season_start, spent_eur, received_eur, net_eur, arrivals, departures,
+                   sum(net_eur) OVER (ORDER BY season_start) AS cumulative_net_eur
+            FROM mv_club_finances
+            WHERE club_id = %s AND NOT is_total AND season_start <= extract(year FROM data_as_of())
+            ORDER BY season_start DESC LIMIT %s""", (club_id, seasons),
+                      label="spending per season (materialised view + running net window)")
+        total = db.one("SELECT spent_eur, received_eur, net_eur, arrivals, departures FROM mv_club_finances "
+                       "WHERE club_id = %s AND is_total", (club_id,), label="all-time totals (the GROUPING SETS row)")
+    return ok({"seasons": rows[::-1], "total": total})
+
+
 @router.get("/club/sell-candidates")
 def sell_candidates(club: int | None = Query(None, ge=1), user: Principal = Depends(optional_user)):
     """Who to sell: players the market values above the AI range, ageing players whose value is

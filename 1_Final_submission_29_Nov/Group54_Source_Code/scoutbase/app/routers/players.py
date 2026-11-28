@@ -207,3 +207,23 @@ def event_profile(player_id: int):
     heat = m.agg("events", P.heatmap({"player.tm_id": player_id}),
                  label="touch heatmap ($floor binning + $group, index player.tm_id)")
     return ok({"profile": prof, "shots": shots, "matches": games, "heatmap": heat})
+
+
+@router.get("/players/{player_id}/matches/{match_id}/passnetwork")
+def player_pass_network(player_id: int, match_id: int):
+    """His team's passing structure in one match: average positions and the pairs that passed
+    to each other most, until the first substitution - one $facet pipeline over the events."""
+    m = mongo()
+    me = m.one("player_match_stats", {"player.tm_id": player_id, "match_id": match_id},
+               {"team": 1, "player.id": 1, "opponent": 1, "date": 1, "competition": 1}, label="his team in that match")
+    if not me:
+        raise HTTPException(404, "He did not play in that match")
+    team_id = me["team"]["id"]
+    first_sub = m.find("events", {"match_id": match_id, "team.id": team_id, "type": "Substitution"},
+                       {"minute": 1}, sort=[("minute", 1)], limit=1, label="first substitution (pass network window)")
+    until = first_sub[0]["minute"] if first_sub else 200
+    res = m.agg("events", P.pass_network(match_id, team_id, until), label="pass network ($facet: nodes + edges)")
+    out = res[0] if res else {"nodes": [], "edges": []}
+    return ok({**out, "until_minute": until, "team": me["team"], "sb_player_id": me["player"]["id"],
+               "opponent": me.get("opponent"), "date": me.get("date"), "competition": me.get("competition")})
+
