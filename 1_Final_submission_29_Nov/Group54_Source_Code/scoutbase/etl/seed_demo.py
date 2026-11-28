@@ -45,11 +45,24 @@ def reset(conn, mdb) -> None:
                  "WHERE username IN ('manager', 'rival'))")
     conn.commit()
     mdb.scouting_reports.delete_many({"tags": "demo", "author.username": "scout"})
+    # the automated tests log their throw-away plans, players and reports to the club activity
+    # feed; clear those entries so the office page shows only the demo story
+    test_name = {"$regex": "^pytest", "$options": "i"}
+    mdb.activity_feed.delete_many({"$or": [
+        {"details.name": test_name}, {"details.player": test_name}, {"user": test_name},
+        {"details.player_id": {"$gte": 5_000_000}}]})            # ids of players created through the admin API
+    # "report written" entries whose report has since been deleted (the tests write and remove one)
+    live = {(r["author"]["username"], r["player"]["name"])
+            for r in mdb.scouting_reports.find({}, {"author.username": 1, "player.name": 1})}
+    stale = [a["_id"] for a in mdb.activity_feed.find({"action": "report-created"}, {"user": 1, "details.player": 1})
+             if (a.get("user"), (a.get("details") or {}).get("player")) not in live]
+    if stale:
+        mdb.activity_feed.delete_many({"_id": {"$in": stale}})
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Seed the demo recruitment story")
-    ap.add_argument("--reset", action="store_true", help="remove the demo clubs' plans, shortlists and seeded reports first")
+    ap.add_argument("--reset", action="store_true", help="remove the demo clubs' plans, shortlists, seeded reports and test activity first")
     args = ap.parse_args(argv)
     s = settings()
     with psycopg.connect(s.pg_admin_db_dsn, row_factory=psycopg.rows.dict_row) as conn:
@@ -57,7 +70,7 @@ def main(argv=None) -> int:
             client = MongoClient(s.mongo_admin_uri, tz_aware=True)
             reset(conn, client[s.mongo_db])
             client.close()
-            print("[demo] reset: demo plans, shortlists and seeded reports removed")
+            print("[demo] reset: demo plans, shortlists, seeded reports and test activity removed")
         users = {r["username"]: r for r in conn.execute(
             "SELECT user_id, username::text, role::text, club_id FROM app_users")}
         mgr, scout, rival = users["manager"], users["scout"], users["rival"]
