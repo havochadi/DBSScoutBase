@@ -2,13 +2,14 @@
 import { api, auth } from '../api.js';
 import { h, fmt, card, table, tile, linkPlayer, rating, empty, avatar } from '../ui.js';
 import { icon } from '../icons.js';
-import { verdictChip, aiRange, contractText, STATUSES, ROLE_LABEL, demoLogin, addToShortlist } from '../recruit.js';
+import { aiRange, contractText, STATUSES, ROLE_LABEL, demoLogin, addToShortlist } from '../recruit.js';
 
 export async function render(root) {
   root.className = 'dashboard';
   if (auth.user && auth.user.club_id) return office(root);
   return welcome(root);
 }
+
 
 // ------------------------------------------------------------------ signed in: the office
 async function office(root) {
@@ -40,29 +41,67 @@ async function office(root) {
 
   // needs
   const needCards = needs.slice(0, 4).map(n => h('a', { class: `need-card ${n.need_score >= 30 ? 'hot' : n.need_score >= 15 ? 'warm' : ''}`, href: `#/recruit?role=${n.role_code}` },
-    h('div', { class: 'need-head' }, h('b', {}, n.label), h('span', { class: 'need-score' }, n.need_score)),
+    h('div', { class: 'need-head' }, h('b', {}, n.label), h('span', { class: 'need-score' }, `Need ${n.need_score}/100`)),
     h('div', { class: 'bar-meter' }, h('i', { style: { width: `${Math.min(100, n.need_score)}%` } })),
-    h('small', {}, n.reasons[0] || 'Well covered'),
+    h('small', {}, n.best_name
+      ? `Your best current option: ${n.best_name} · ${n.best_rating}`
+      : 'Your squad has no natural option'),
+    h('small', { class: 'muted' }, n.benchmark
+      ? `Top-quarter league benchmark: ${n.benchmark}`
+      : 'No league benchmark available'),
     h('span', { class: 'panel-link' }, 'Find targets', icon('arrow', 14))));
   root.append(h('section', { 'aria-labelledby': 'needs-title' },
-    h('header', { class: 'section-line' }, h('div', {}, h('h2', { id: 'needs-title' }, 'Biggest needs'), h('span', {}, 'against a top-quarter side in your league')),
+    h('header', { class: 'section-line' }, h('div', {}, h('h2', { id: 'needs-title' }, 'Biggest squad needs'), h('span', {}, 'Urgency score 0–100; higher means greater need, benchmarked against top-quarter clubs in your league')),
       h('a', { class: 'panel-link', href: '#/squad' }, 'Full squad audit', icon('arrow', 15))),
     h('div', { class: 'grid g4' }, needCards)));
 
   // best-value targets for the biggest need + pipeline
   const pipe = STATUSES.map(([k, label]) => [label, shortlist.targets.filter(t => t.status === k).length]);
-  root.append(h('div', { class: 'grid g2', style: { marginTop: '16px' } },
-    card(top ? `Best-value ${ROLE_LABEL[top.role_code].toLowerCase()} targets` : 'Targets', {
-      sub: 'recruitment_targets() for your biggest need, weighted towards value', engine: 'pg',
+  root.append(h('div', { class: 'grid g2 office-lower' },
+    card(top ? `Top ${ROLE_LABEL[top.role_code].toLowerCase()} targets` : 'Targets', {
+      sub: 'Recommended for your biggest squad need', engine: 'pg',
       right: top ? h('a', { class: 'btn sm ghost', href: `#/recruit?role=${top.role_code}` }, 'Open finder →') : null },
-    targets.targets.length ? h('div', { class: 'target-list' }, targets.targets.map(t => h('div', { class: 'target-row' },
-      avatar(t.name, t.image_url),
-      h('div', { class: 'grow' }, linkPlayer(t.player_id, t.name), h('small', { class: 'block muted' }, `${t.age} · ${t.club || ''}`)),
-      rating(t.rating),
-      h('div', { class: 'price' }, h('b', {}, fmt.eur(t.market_value_eur)), verdictChip(t.value_verdict)),
-      h('div', { class: 'score-pill', title: 'Recruitment score 0-100' }, fmt.num(t.score, 0)),
-      t.pipeline_status ? h('span', { class: `stage stage-${t.pipeline_status}` }, t.pipeline_status) :
-        h('button', { class: 'btn sm', onclick: () => addToShortlist(t, { role: top.role_code, onDone: () => location.reload() }) }, '+')))) : empty('No targets found.')),
+
+    targets.targets.length ? table([
+      {
+        label: 'Player',
+        render: t => h('div', { class: 'row tight' },
+          avatar(t.name, t.image_url),
+          h('div', {},
+            linkPlayer(t.player_id, t.name),
+            h('small', { class: 'block muted' },
+              `${t.age} · ${t.club || ''}`)
+          )
+        )
+      },
+      {
+        label: 'Rating',
+        align: 'c',
+        render: t => rating(t.rating)
+      },
+      {
+        label: 'Market value',
+        align: 'r',
+        render: t => h('b', {}, fmt.eur(t.market_value_eur))
+      },
+      {
+        label: 'Status',
+        align: 'c',
+        render: t => t.pipeline_status
+          ? h('span', {
+              class: `stage stage-${t.pipeline_status}`
+            }, t.pipeline_status)
+          : h('button', {
+              class: 'btn sm',
+              'aria-label': `Add ${t.name} to shortlist`,
+              onclick: () => addToShortlist(t, {
+                role: top.role_code,
+                onDone: () => location.reload()
+              })
+            }, '+')
+      }
+    ], targets.targets) : empty('No targets found.')),
+
     card('Recruitment pipeline', { sub: 'targets by stage (state machine in PostgreSQL)', engine: 'pg',
       right: h('a', { class: 'btn sm ghost', href: '#/shortlist' }, 'Open shortlist →') },
     h('div', { class: 'pipeline-strip' }, pipe.map(([label, n]) => h('div', {}, h('b', {}, n), h('small', {}, label)))),
@@ -75,14 +114,14 @@ async function office(root) {
 
   // sell candidates + activity
   root.append(h('div', { class: 'grid g2', style: { marginTop: '16px' } },
-    card('Raise money: sell candidates', { sub: 'from the squad audit: priced above the AI range, expiring, ageing or unused', engine: 'pg',
-      right: h('a', { class: 'btn sm ghost', href: '#/squad' }, 'Squad audit →') },
+    card('Potential sales', { sub: 'Players worth reviewing because of valuation, contract, age or limited playing time', engine: 'pg',
+      right: h('a', { class: 'btn sm ghost', href: '#/squad' }, 'Review squad →') },
     table([
       { label: 'Player', render: r => linkPlayer(r.player_id, r.name) }, { label: 'Age', align: 'r', key: 'age' },
-      { label: 'Market', align: 'r', render: r => fmt.eur(r.market_value_eur) },
+      { label: 'Value', align: 'r', render: r => fmt.eur(r.market_value_eur) },
       { label: 'Contract', render: r => contractText(r.contract_months) },
-      { label: 'Why', render: r => h('small', { class: 'muted' }, r.reason) },
-    ], sells.slice(0, 6), { empty: 'No obvious sales.' })),
+      { label: 'Reason', render: r => h('small', { class: 'muted' }, r.reason) },
+    ], sells.slice(0, 6), { empty: 'No players currently need a sales review.' })),
     card('Club activity', { sub: 'MongoDB capped collection; club entries are visible to your club’s staff only', engine: 'mongo' },
       activity.length ? h('div', { class: 'feed' }, activity.map(a => h('div', { class: 'feed-row' },
         h('span', { class: 'pill' }, a.action), h('span', {}, a.user || 'system'),
@@ -90,6 +129,7 @@ async function office(root) {
         a.details && a.details.to && a.details.from ? h('span', { class: 'muted' }, `${a.details.from} → ${a.details.to}`) : null,
         h('span', { class: 'spacer' }), h('small', {}, fmt.ago(a.ts))))) : empty('No activity yet.'))));
 }
+
 
 // ------------------------------------------------------------------ visitors
 async function welcome(root) {
