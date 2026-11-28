@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.db import Principal, mongo, pg
 from app.responses import ok
 from app.security import optional_user
+from mongo import pipelines as P
 
 router = APIRouter(prefix="/api", tags=["players"])
 
@@ -202,4 +203,7 @@ def event_profile(player_id: int):
                     "stats.goals": 1, "stats.assists": 1, "stats.xg": 1, "stats.xa": 1, "stats.passes": 1,
                     "stats.key_passes": 1, "stats.progressive_passes": 1, "stats.pressures": 1},
                    sort=[("date", -1)], label="match log")
-    return ok({"profile": prof, "shots": shots, "matches": games})
+    # where he is on the ball: every located event binned into 10 x 10-yard cells in the database
+    heat = m.agg("events", P.heatmap({"player.tm_id": player_id}),
+                 label="touch heatmap ($floor binning + $group, index player.tm_id)")
+    return ok({"profile": prof, "shots": shots, "matches": games, "heatmap": heat})

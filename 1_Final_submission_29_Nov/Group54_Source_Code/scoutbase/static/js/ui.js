@@ -88,10 +88,16 @@ export function engine(kind, text) {
   return h('span', { class: `engine ${kind}`, title: `Served by ${label}` }, label);
 }
 
+// Captions that describe HOW a panel is computed (SQL functions, operators, engines) rather than
+// what it shows. They are hidden until the viewer turns on "DB details" in the top bar.
+const TECH_SUB = /\(\)|\$[a-zA-Z]|PostgreSQL|MongoDB|SQL|CTE|window function|materiali[sz]ed|index|trigger|view|collection|ROLLUP|GROUP BY|jsonSchema|state machine|row-level|ternary|\$out|LAG/i;
+export function isTech(text) { return typeof text === 'string' && TECH_SUB.test(text); }
+
 export function card(title, opts = {}, ...body) {
+  const sub = opts.sub ? h('div', { class: `sub ${opts.subTech ?? isTech(opts.sub) ? 'tech' : ''}` }, opts.sub) : null;
   const head = title || opts.engine || opts.right
     ? h('div', { class: 'card-head' },
-        h('div', { class: 'title' }, title && h('h3', {}, title), opts.sub && h('div', { class: 'sub' }, opts.sub)),
+        h('div', { class: 'title' }, title && h('h3', {}, title), sub),
         h('div', { class: 'right' }, opts.right || null, opts.engine ? engine(opts.engine) : null))
     : null;
   return h('div', { class: `card ${opts.class || ''}`, style: opts.style }, head, ...body);
@@ -99,7 +105,7 @@ export function card(title, opts = {}, ...body) {
 
 export function tile(label, value, sub, eng) {
   return h('div', { class: 'tile' },
-    h('div', { class: 'label' }, eng ? h('span', { class: `dot ${eng}` }) : null, label),
+    h('div', { class: 'label' }, eng ? h('span', { class: `dot tech ${eng}` }) : null, label),
     h('div', { class: 'value', title: String(value) }, value),
     sub ? h('div', { class: 'sub' }, sub) : null);
 }
@@ -136,7 +142,19 @@ export function table(columns, rows, opts = {}) {
     return h('td', { class: c.align || '' }, v === null || v === undefined || v === '' ? '–' : v);
   }))));
   const t = h('table', {}, thead, tbody);
-  return h('div', { class: 'table-wrap' }, rows.length ? t : empty(opts.empty || 'Nothing to show.'));
+  const wrap = h('div', { class: 'table-wrap' }, rows.length ? t : empty(opts.empty || 'Nothing to show.'));
+  if (opts.limit && rows.length > opts.limit) {
+    // long lists start short: the first rows answer the question, the rest are one click away
+    const extra = [...tbody.children].slice(opts.limit);
+    extra.forEach(tr => { tr.hidden = true; });
+    const more = h('button', { type: 'button', class: 'show-more', onclick: () => {
+      const open = extra[0].hidden;
+      extra.forEach(tr => { tr.hidden = !open; });
+      more.textContent = open ? 'Show fewer' : `Show all ${rows.length}`;
+    } }, `Show all ${rows.length}`);
+    wrap.append(more);
+  }
+  return wrap;
 }
 
 export function tabs(items, active, onChange) {

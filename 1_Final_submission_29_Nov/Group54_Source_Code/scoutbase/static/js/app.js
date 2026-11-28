@@ -199,6 +199,16 @@ function initChrome() {
     if (e.key !== 'Escape') return;
     if (!drawer.inert) setTrace(false);
   });
+  const tech = document.getElementById('tech-toggle');
+  const showTech = () => tech.setAttribute('aria-checked', String(document.documentElement.dataset.tech === 'on'));
+  showTech();
+  tech.onclick = () => {
+    const next = document.documentElement.dataset.tech === 'on' ? 'off' : 'on';
+    document.documentElement.dataset.tech = next;
+    try { localStorage.setItem('sb-tech', next); } catch (e) { /* ignore */ }
+    showTech();
+    toast(next === 'on' ? 'Database details on: every panel shows its engine and query' : 'Database details hidden');
+  };
   const toggle = document.getElementById('theme-toggle');
   const showTheme = () => toggle.replaceChildren(icon('theme', 17));
   showTheme();

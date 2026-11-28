@@ -14,11 +14,11 @@ export async function render(root, id) {
   const watchBtn = p.is_own_player ? h('span', { class: 'pill brand' }, `Your player`)
     : p.target ? h('a', { class: 'btn', href: '#/shortlist', title: 'On your club’s shortlist' }, 'On shortlist: ', statusPill(p.target.status))
       : h('button', { class: 'btn primary', onclick: () => addToShortlist({ ...p, player_id: Number(id) }, { onDone: () => window.dispatchEvent(new HashChangeEvent('hashchange')) }) }, '+ Shortlist');
-  const cmpInput = h('input', { placeholder: 'Compare with…', style: { width: '190px' } });
+  const cmpInput = h('input', { placeholder: 'Compare with another player…', style: { width: '230px' } });
 
   root.append(
     h('div', { class: 'crumbs' }, h('a', { href: '#/recruit' }, 'Find targets'), ' / ', p.name),
-    h('div', { class: 'card', style: { marginBottom: '16px' } },
+    h('div', { class: 'card profile-card', style: { marginBottom: '16px' } },
       h('div', { class: 'profile-head' },
         avatar(p.name, p.image_url, true),
         h('div', {},
@@ -29,7 +29,7 @@ export async function render(root, id) {
             p.league_name ? h('span', { class: 'muted' }, p.league_name) : null,
             h('span', { class: 'muted' }, `${p.age ?? '–'} yrs · ${p.nationality || '–'}`),
             p.date_of_death ? h('span', { class: 'pill bad' }, `Died ${fmt.date(p.date_of_death)}`) : null,
-            p.sb_player_id ? h('span', { class: 'engine mongo', title: 'Linked to StatsBomb event data by entity resolution' }, 'Event data linked') : null)),
+            p.sb_player_id ? h('span', { class: 'engine mongo tech', title: 'Linked to StatsBomb event data by entity resolution' }, 'Event data linked') : null)),
         h('div', { class: 'facts' },
           h('div', { class: 'fact' }, h('small', {}, 'Scoutbase rating'), h('div', {}, rating(p.rating))),
           h('div', { class: 'fact' }, h('small', {}, 'Market value'), h('b', {}, fmt.eur(p.market_value_eur))),
@@ -42,7 +42,7 @@ export async function render(root, id) {
       h('div', { class: 'row', style: { marginTop: '14px' } }, watchBtn,
         h('button', { class: 'btn', onclick: () => { if (requireLogin('Sign in to write scouting reports.')) openReportEditor({ player: { player_id: Number(id), name: p.name }, onSaved: () => show('reports') }); } }, '✎ Scouting report'),
         cmpInput, h('span', { class: 'spacer' }),
-        h('span', { class: 'muted', style: { fontSize: '12px' } }, `Transfermarkt id ${p.player_id}${p.sb_player_id ? ` · StatsBomb id ${p.sb_player_id} (match confidence ${fmt.pct(p.sb_link_confidence)})` : ''}`))),
+        h('span', { class: 'muted tech', style: { fontSize: '12px' } }, `Transfermarkt id ${p.player_id}${p.sb_player_id ? ` · StatsBomb id ${p.sb_player_id} (match confidence ${fmt.pct(p.sb_link_confidence)})` : ''}`))),
   );
   typeahead(cmpInput, async (q) => (await api.get('/api/search', { q })).players.map(x => ({ label: x.name, sub: x.club, value: x.player_id })),
     (it) => { location.hash = `#/compare/${id},${it.value}`; });
@@ -68,13 +68,26 @@ async function vouchCard(id) {
   if (!r) return null;
   const direct = r.links.filter(l => l.depth === 1), second = r.links.filter(l => l.depth === 2);
   return card('Who in your squad can vouch for him?', {
-    sub: 'teammate_network(): a recursive CTE over 852,422 teammate links, intersected with your squad', engine: 'pg' },
-  direct.length ? h('ul', { class: 'refs' }, direct.map(l => h('li', {}, linkPlayer(l.player_id, l.name),
+    sub: 'teammate_network(): a recursive CTE over 852,422 teammate links, cross-checked with $graphLookup', engine: 'both' },
+  direct.length ? h('ul', { class: 'refs' }, direct.slice(0, 6).map(l => h('li', {}, linkPlayer(l.player_id, l.name),
     h('span', { class: 'muted' }, ` ${l.position}`),
     (l.shared || []).map(sc => h('small', { class: 'block muted' }, `together at ${sc.name}, ${String(sc.since).slice(0, 4)}–${String(sc.until).slice(0, 4)}`)))))
     : h('p', { class: 'muted' }, 'Nobody in your squad has played with him.'),
+  direct.length > 6 ? h('p', { class: 'muted small' }, `and ${direct.length - 6} more of your players have played with him`) : null,
   second.length ? h('div', {}, h('small', { class: 'muted' }, `${second.length} more know one of his former teammates: `),
-    h('div', { class: 'chips' }, second.slice(0, 12).map(l => h('span', { class: 'pill', title: `via ${l.via_name}` }, `${l.name} · via ${l.via_name}`)))) : null);
+    h('div', { class: 'chips' }, second.slice(0, 12).map(l => h('span', { class: 'pill', title: `via ${l.via_name}` }, `${l.name} · via ${l.via_name}`)))) : null,
+    engineCheck(r.comparison));
+}
+
+// The same question answered by both engines: recursive CTE (PostgreSQL) and $graphLookup (MongoDB).
+function engineCheck(c) {
+  if (!c) return null;
+  if (c.mongo_error) return h('p', { class: 'engine-check tech' }, 'MongoDB $graphLookup unavailable: ', c.mongo_error);
+  return h('div', { class: 'engine-check tech' },
+    h('b', {}, c.agree ? '✓ Both engines agree' : '⚠ The engines disagree (MongoDB copy may be syncing)'),
+    h('div', { class: 'engine-duel' },
+      h('span', {}, engine('pg'), ` recursive CTE · ${c.sql.direct} direct, ${c.sql.second} second-hand · ${fmt.ms(c.sql_ms)}`),
+      h('span', {}, engine('mongo'), ` $graphLookup · ${c.mongo.direct} direct, ${c.mongo.second} second-hand · ${fmt.ms(c.mongo_ms)}`)));
 }
 
 const PANELS = {

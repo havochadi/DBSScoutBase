@@ -244,7 +244,7 @@ only by you.
 **Player page.** Tabs: **Recruitment** — market price against the AI range, what drives his value compared with a
 typical player in the same position and league, fit for your squad, deal factors, and *who in your squad can vouch
 for him*; **Value & profile** (value history with transfers, profile, momentum); **Career** (season by season,
-ROLLUP totals); **Event data** (shot map, pass map, heatmap and per-90 radar, for players in the StatsBomb matches);
+ROLLUP totals); **Event data** (shot map, heatmap and per-90 radar, for players in the StatsBomb matches);
 **Cheaper alternatives** (similar playing style within a budget); **Scouting reports**. **+ Shortlist** (or the
 target's current stage) and *Compare with…* are at the top. *About the model* opens the AI model page: accuracy
 against two baselines, what drives value, calibration and the market's most mispriced players.

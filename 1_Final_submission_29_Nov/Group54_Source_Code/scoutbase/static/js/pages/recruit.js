@@ -32,7 +32,7 @@ export async function render(root) {
 
   root.append(h('div', { class: 'page-head' },
     h('div', {}, h('small', { class: 'eyebrow' }, 'Recruit'), h('h1', {}, 'Find targets'),
-      h('p', {}, 'Choose the need, set your limits and say what matters most. Every score is broken down, so you can see why a player ranks where he does.')),
+      h('p', {}, 'Pick a position, set your limits, and see who fits best and why.')),
     h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/shortlist' }, icon('pipeline', 16), 'Shortlist'))));
 
   // role picker, ordered by need
@@ -54,11 +54,16 @@ export async function render(root) {
   const expiring = h('input', { type: 'checkbox' }), under = h('input', { type: 'checkbox' });
   const like = h('input', { placeholder: 'e.g. Pedri, Rodri…', style: { width: '200px' } });
   const likeChip = h('span');
+  const presetBar = h('div', { class: 'seg preset-seg', role: 'group', 'aria-label': 'Priorities' });
   const filters = h('div', { class: 'filters' },
     field('Max fee (€m)', fee), field('Age', h('div', { class: 'row tight' }, minAge, '–', maxAge)), field('League level', tier),
-    h('label', { class: 'row tight' }, expiring, 'Contract ends ≤ 12 months'),
-    h('label', { class: 'row tight' }, under, 'Below AI range only'),
-    field('Plays like (event data)', h('div', { class: 'row tight' }, like, likeChip)));
+    h('div', { class: 'field preset-field' }, h('span', {}, 'Priorities'), presetBar));
+  const advanced = h('details', { class: 'advanced' },
+    h('summary', {}, 'More filters and custom weights'),
+    h('div', { class: 'filters' },
+      h('label', { class: 'row tight' }, expiring, 'Contract ends ≤ 12 months'),
+      h('label', { class: 'row tight' }, under, 'Priced below AI range only'),
+      field('Plays like (event data)', h('div', { class: 'row tight' }, like, likeChip))));
   typeahead(like, async (q) => (await api.get('/api/search', { q })).players.map(p => ({ label: p.name, sub: p.club || '', value: p })),
     (it) => { state.like = it.value.player_id; state.likeName = it.value.name; like.value = ''; drawLike(); load(); });
   function drawLike() {
@@ -78,22 +83,32 @@ export async function render(root) {
 
   // weights
   const weightsBox = h('div', { class: 'weights' });
+  const presetMatches = (w) => Object.keys(DEFAULT_WEIGHTS).every(k => k === 'style' || w[k] === state.weights[k]);
   function drawWeights() {
+    clear(presetBar).append(...Object.entries(PRESETS).map(([k, [label, w]]) => h('button', { type: 'button',
+      class: presetMatches(w) ? 'active' : '', 'aria-pressed': String(presetMatches(w)),
+      onclick: () => { state.weights = { ...w }; drawWeights(); load(); } }, label)));
     clear(weightsBox).append(
-      h('div', { class: 'row tight presets' }, h('small', { class: 'muted' }, 'Priorities:'),
-        Object.entries(PRESETS).map(([k, [label, w]]) => h('button', { type: 'button', class: 'btn sm ghost',
-          onclick: () => { state.weights = { ...w }; drawWeights(); load(); } }, label))),
       h('div', { class: 'weight-grid' }, COMPONENTS.filter(([k]) => k !== 'style' || state.like).map(([k, label, title]) => {
         const out = h('output', {}, state.weights[k]);
         const slider = h('input', { type: 'range', min: 0, max: 50, step: 5, value: state.weights[k], 'aria-label': `${label} weight`,
-          oninput: e => { state.weights[k] = Number(e.target.value); out.textContent = e.target.value; reload(); } });
+          oninput: e => { state.weights[k] = Number(e.target.value); out.textContent = e.target.value; reload(); },
+          onchange: () => drawPresetsOnly() });
         return h('label', { class: 'weight', title }, h('span', {}, h('i', { class: `swatch seg-${k}` }), label), slider, out);
       })));
   }
+  function drawPresetsOnly() {
+    for (const [i, [, [, w]]] of Object.entries(PRESETS).entries()) {
+      const on = presetMatches(w);
+      presetBar.children[i].classList.toggle('active', on);
+      presetBar.children[i].setAttribute('aria-pressed', String(on));
+    }
+  }
   drawWeights();
+  advanced.append(weightsBox);
 
   const results = h('div');
-  root.append(card(null, {}, roleBar, filters, weightsBox), h('div', { style: { height: '16px' } }), results);
+  root.append(card(null, { class: 'finder' }, roleBar, filters, advanced), h('div', { style: { height: '16px' } }), results);
 
   let version = 0;
   async function load() {
@@ -114,27 +129,35 @@ export async function render(root) {
     if (mine !== version) return;
     const rows = data.targets;
     const weights = { ...state.weights, style: state.like ? state.weights.style : 0 };
-    clear(results).append(card(`${ROLE_LABEL[state.role]}: ${rows.length} candidates`, {
-      sub: `recruitment_targets() in PostgreSQL${data.style ? ` + style similarity to ${data.style.reference.name} in MongoDB (${data.style.covered} with event data)` : ''}` +
-        (need ? ` · your best: ${need.best_name || 'nobody'} (${need.best_rating ?? '–'}), league benchmark ${need.benchmark ?? '–'}` : ''),
+    clear(results).append(card(`${rows.length} ${ROLE_LABEL[state.role].toLowerCase()} candidates`, {
+      sub: `recruitment_targets() in PostgreSQL${data.style ? ` + style similarity to ${data.style.reference.name} in MongoDB (${data.style.covered} with event data)` : ''}`,
       engine: data.style ? 'both' : 'pg', right: scoreLegend(weights) },
+    need ? h('p', { class: 'finder-context' }, `Your best ${ROLE_LABEL[state.role].toLowerCase()}: `,
+      h('b', {}, need.best_name || 'nobody'), need.best_rating ? ` (${need.best_rating})` : '',
+      need.benchmark ? ` · a top-quarter side in your league has ${need.benchmark}` : '') : null,
     rows.length ? table([
-      { label: '#', align: 'r', render: (r, i) => i + 1 },
-      { label: 'Player', render: r => h('div', { class: 'row tight' }, avatar(r.name, r.image_url), h('div', {},
-        linkPlayer(r.player_id, r.name), h('small', { class: 'block muted' }, `${r.position} · ${r.age} · ${r.nationality || ''}`))) },
-      { label: 'Club', render: r => h('div', {}, r.club || '–', h('small', { class: 'block muted' }, r.league || '')) },
+      { label: '#', align: 'r', render: (r, i) => h('span', { class: 'muted' }, i + 1) },
+      { label: 'Player', render: r => h('div', { class: 'row tight nowrap' }, avatar(r.name, r.image_url), h('div', {},
+        linkPlayer(r.player_id, r.name),
+        h('small', { class: 'block muted' }, `${r.age} · ${r.club || 'Without club'}${r.league ? ` · ${r.league}` : ''}`),
+        r.report ? h('span', { class: `pill ${r.report.verdict === 'Sign' ? 'good' : ''}`, title: 'Latest scouting report' }, `${r.report.verdict} ${r.report.overall}/10`) : null)) },
       { label: 'Rating', align: 'c', render: r => rating(r.rating) },
       { label: 'Price vs AI value', render: r => h('div', { class: 'price-cell' },
         h('div', { class: 'row tight' }, h('b', {}, fmt.eur(r.market_value_eur)), verdictChip(r.value_verdict)),
         aiRange({ low: r.ai_low_eur, predicted: r.ai_value_eur, high: r.ai_high_eur, market: r.market_value_eur }, { compact: true })) },
       { label: 'Contract', render: r => contractText(r.contract_months) },
-      { label: 'Fitness', render: r => r.currently_injured ? h('span', { class: 'status bad' }, 'injured') :
-        h('span', { class: r.days_missed_3y >= 150 ? 'status warn' : 'muted' }, `${r.days_missed_3y} days out (3 yrs)`) },
-      { label: 'Report', render: r => r.report ? h('span', { class: `pill ${r.report.verdict === 'Sign' ? 'good' : ''}` }, `${r.report.verdict} ${r.report.overall}/10`) : '' },
+      { label: 'Fitness', title: 'Days missed through injury in the last 3 years', render: r => fitness(r) },
       { label: 'Score', render: r => scoreBar(r, weights) },
-      { label: '', render: r => r.pipeline_status ? statusPill(r.pipeline_status) :
+      { label: '', align: 'r', render: r => r.pipeline_status ? statusPill(r.pipeline_status) :
         h('button', { class: 'btn sm', onclick: () => addToShortlist({ ...r }, { role: state.role, onDone: () => load() }) }, '+ Shortlist') },
-    ], rows) : empty('Nobody matches these limits. Raise the fee or widen the age range.')));
+    ], rows, { limit: 10 }) : empty('Nobody matches these limits. Raise the fee or widen the age range.')));
   }
   load();
+}
+
+function fitness(r) {
+  if (r.currently_injured) return h('span', { class: 'status bad' }, 'Injured');
+  const d = r.days_missed_3y || 0;
+  if (d < 30) return h('span', { class: 'status good' }, 'Fit');
+  return h('span', { class: d >= 150 ? 'status warn' : 'muted' }, `${d} days out`);
 }

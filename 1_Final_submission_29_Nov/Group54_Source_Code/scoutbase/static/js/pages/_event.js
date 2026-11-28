@@ -1,7 +1,7 @@
 // Shared rendering of a StatsBomb event-data profile (MongoDB documents).
 import { h, fmt, card, table, empty } from '../ui.js';
 import { radar, chartBox, theme } from '../charts.js';
-import { pitch, shotMap } from '../pitch.js';
+import { pitch, shotMap, heatmap } from '../pitch.js';
 
 export const FEATURE_LABEL = {
   np_xg: 'Non-penalty xG', shots: 'Shots', xa: 'Expected assists', key_passes: 'Key passes', passes: 'Passes',
@@ -64,6 +64,20 @@ export function eventProfile(data, { onMatch } = {}) {
       { label: 'Prog P', align: 'r', render: r => r.stats.progressive_passes },
       { label: 'Press', align: 'r', render: r => r.stats.pressures },
     ], data.matches));
-  wrap.append(summary, shots, per90, log);
+  let heat = null;
+  if (data.heatmap && data.heatmap.length) {
+    const hz = pitch({ stripes: false });
+    // events on the touchline or goal line (x = 120, y = 80) fall into a 13th/9th bin: fold them back in
+    const cells = {};
+    for (const c of data.heatmap) {
+      const x = Math.min(11, Math.max(0, c.x)), y = Math.min(7, Math.max(0, c.y)), k = `${x},${y}`;
+      cells[k] = { x, y, n: (cells[k] ? cells[k].n : 0) + c.n };
+    }
+    heatmap(hz.data, Object.values(cells), { color: t.pg });
+    const total = data.heatmap.reduce((a, c) => a + c.n, 0);
+    heat = card('Where he is on the ball', { sub: `${fmt.num(total)} events in 10 × 10-yard zones · aggregation pipeline ($floor + $group) in MongoDB`, subTech: true, engine: 'mongo' },
+      h('div', { class: 'pitch-wrap' }, hz.svg));
+  }
+  wrap.append(summary, ...(heat ? [heat, shots] : [shots]), per90, log);
   return wrap;
 }

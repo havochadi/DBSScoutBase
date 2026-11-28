@@ -1,8 +1,8 @@
 // The manager's office: the club at a glance and what to do next in the transfer window.
 import { api, auth } from '../api.js';
-import { h, fmt, card, table, tile, linkPlayer, rating, empty, avatar } from '../ui.js';
+import { h, fmt, card, table, linkPlayer, rating, empty, avatar } from '../ui.js';
 import { icon } from '../icons.js';
-import { aiRange, contractText, STATUSES, ROLE_LABEL, demoLogin, addToShortlist } from '../recruit.js';
+import { aiRange, STATUSES, ROLE_LABEL, demoLogin, addToShortlist, statusPill, verdictChip } from '../recruit.js';
 
 export async function render(root) {
   root.className = 'dashboard';
@@ -30,104 +30,89 @@ async function office(root) {
     h('span', { class: 'edition-date' }, icon('calendar', 16), `${c.league_name || ''} · data as of ${fmt.date(c.data_as_of)}`)));
   if (unverified) root.append(h('div', { class: 'note warn' }, 'Your membership of this club is not verified yet: you can analyse the squad and work on your own targets, but the club’s shared shortlist and plans appear only after an admin verifies you.'));
 
-  root.append(h('div', { class: 'grid g6', style: { margin: '16px 0' } },
-    tile('Squad value', fmt.eur(s.squad_value_eur), `AI fair value ${fmt.eur(s.ai_value_eur)}`, 'pg'),
-    tile('Average age', fmt.num(s.avg_age, 1), `${s.over_31} aged 31+`, 'pg'),
-    tile('Contracts ≤ 12 months', s.expiring_12m, 'renew, sell or lose for free', 'pg'),
-    tile('Shortlist', shortlist.targets.filter(t => !['signed', 'rejected'].includes(t.status)).length,
-      `${shortlist.targets.filter(t => t.status === 'negotiating').length} in negotiation`, 'pg'),
-    tile('Plan budget left', plan ? fmt.eur(plan.remaining_eur) : '–', plan ? plan.name : 'no plan yet', 'pg'),
-    tile('Injured now', s.injured, `${s.loaned_out} players out on loan`, 'pg')));
+  // four numbers that matter in a window; the rest lives on the squad audit
+  const active = shortlist.targets.filter(t => !['signed', 'rejected'].includes(t.status));
+  const negotiating = shortlist.targets.filter(t => t.status === 'negotiating').length;
+  root.append(h('div', { class: 'kpi-strip' },
+    kpi('Squad value', fmt.eur(s.squad_value_eur), `AI fair value ${fmt.eur(s.ai_value_eur)} · avg age ${fmt.num(s.avg_age, 1)}`),
+    kpi('Expiring contracts', s.expiring_12m, 'within 12 months', s.expiring_12m >= 5 ? 'warn' : ''),
+    kpi('Active targets', active.length, negotiating ? `${negotiating} in negotiation` : 'none in negotiation'),
+    kpi('Budget left', plan ? fmt.eur(plan.remaining_eur) : '–', plan ? plan.name : 'no transfer plan yet')));
 
-  // needs
-  const needCards = needs.slice(0, 4).map(n => h('a', { class: `need-card ${n.need_score >= 30 ? 'hot' : n.need_score >= 15 ? 'warm' : ''}`, href: `#/recruit?role=${n.role_code}` },
-    h('div', { class: 'need-head' }, h('b', {}, n.label), h('span', { class: 'need-score' }, `Need ${n.need_score}/100`)),
+  // needs: the three weakest positions, one line of evidence each
+  const needCards = needs.slice(0, 3).map(n => h('a', { class: `need-card ${n.need_score >= 30 ? 'hot' : n.need_score >= 15 ? 'warm' : ''}`, href: `#/recruit?role=${n.role_code}` },
+    h('div', { class: 'need-head' }, h('b', {}, n.label), h('span', { class: 'need-score' }, n.need_score, h('small', {}, '/100'))),
     h('div', { class: 'bar-meter' }, h('i', { style: { width: `${Math.min(100, n.need_score)}%` } })),
-    h('small', {}, n.best_name
-      ? `Your best current option: ${n.best_name} · ${n.best_rating}`
-      : 'Your squad has no natural option'),
-    h('small', { class: 'muted' }, n.benchmark
-      ? `Top-quarter league benchmark: ${n.benchmark}`
-      : 'No league benchmark available'),
+    h('small', { class: 'muted' }, n.best_name
+      ? `Best: ${n.best_name} (${n.best_rating})${n.benchmark ? ` · league top-quarter ${n.benchmark}` : ''}`
+      : 'No natural option in the squad'),
     h('span', { class: 'panel-link' }, 'Find targets', icon('arrow', 14))));
   root.append(h('section', { 'aria-labelledby': 'needs-title' },
-    h('header', { class: 'section-line' }, h('div', {}, h('h2', { id: 'needs-title' }, 'Biggest squad needs'), h('span', {}, 'Urgency score 0–100; higher means greater need, benchmarked against top-quarter clubs in your league')),
+    h('header', { class: 'section-line' }, h('div', {}, h('h2', { id: 'needs-title' }, 'Where to strengthen'),
+      h('span', {}, 'need score 0–100 against a top-quarter side in your league')),
       h('a', { class: 'panel-link', href: '#/squad' }, 'Full squad audit', icon('arrow', 15))),
-    h('div', { class: 'grid g4' }, needCards)));
+    h('div', { class: 'grid g3' }, needCards)));
 
   // best-value targets for the biggest need + pipeline
-  const pipe = STATUSES.map(([k, label]) => [label, shortlist.targets.filter(t => t.status === k).length]);
   root.append(h('div', { class: 'grid g2 office-lower' },
     card(top ? `Top ${ROLE_LABEL[top.role_code].toLowerCase()} targets` : 'Targets', {
-      sub: 'Recommended for your biggest squad need', engine: 'pg',
-      right: top ? h('a', { class: 'btn sm ghost', href: `#/recruit?role=${top.role_code}` }, 'Open finder →') : null },
-
-    targets.targets.length ? table([
-      {
-        label: 'Player',
-        render: t => h('div', { class: 'row tight' },
-          avatar(t.name, t.image_url),
-          h('div', {},
-            linkPlayer(t.player_id, t.name),
-            h('small', { class: 'block muted' },
-              `${t.age} · ${t.club || ''}`)
-          )
-        )
-      },
-      {
-        label: 'Rating',
-        align: 'c',
-        render: t => rating(t.rating)
-      },
-      {
-        label: 'Market value',
-        align: 'r',
-        render: t => h('b', {}, fmt.eur(t.market_value_eur))
-      },
-      {
-        label: 'Status',
-        align: 'c',
-        render: t => t.pipeline_status
-          ? h('span', {
-              class: `stage stage-${t.pipeline_status}`
-            }, t.pipeline_status)
-          : h('button', {
-              class: 'btn sm',
-              'aria-label': `Add ${t.name} to shortlist`,
-              onclick: () => addToShortlist(t, {
-                role: top.role_code,
-                onDone: () => location.reload()
-              })
-            }, '+')
-      }
-    ], targets.targets) : empty('No targets found.')),
+      sub: 'recruitment_targets() for your biggest need, weighted towards value', engine: 'pg',
+      right: top ? h('a', { class: 'btn sm ghost', href: `#/recruit?role=${top.role_code}` }, 'Open finder', icon('arrow', 14)) : null },
+    targets.targets.length ? h('div', { class: 'target-list' }, targets.targets.slice(0, 5).map(t => h('div', { class: 'target-row' },
+      avatar(t.name, t.image_url),
+      h('div', { class: 'grow' }, linkPlayer(t.player_id, t.name), h('small', { class: 'block muted' }, `${t.age} · ${t.club || ''}`)),
+      rating(t.rating),
+      h('div', { class: 'price' }, h('b', {}, fmt.eur(t.market_value_eur)), verdictChip(t.value_verdict)),
+      h('div', { class: 'target-action' }, t.pipeline_status ? statusPill(t.pipeline_status)
+        : h('button', { class: 'btn sm', 'aria-label': `Add ${t.name} to shortlist`,
+          onclick: () => addToShortlist(t, { role: top.role_code, onDone: () => location.reload() }) }, '+ Add'))))) : empty('No targets found.')),
 
     card('Recruitment pipeline', { sub: 'targets by stage (state machine in PostgreSQL)', engine: 'pg',
-      right: h('a', { class: 'btn sm ghost', href: '#/shortlist' }, 'Open shortlist →') },
-    h('div', { class: 'pipeline-strip' }, pipe.map(([label, n]) => h('div', {}, h('b', {}, n), h('small', {}, label)))),
-    shortlist.targets.length ? table([
-      { label: 'Target', render: r => linkPlayer(r.player_id, r.name) }, { label: 'Stage', render: r => h('span', { class: `stage stage-${r.status}` }, r.status) },
+      right: h('a', { class: 'btn sm ghost', href: '#/shortlist' }, 'Open shortlist', icon('arrow', 14)) },
+    h('div', { class: 'pipeline-flow' }, STATUSES.filter(([k]) => k !== 'rejected').map(([k, label]) => {
+      const n = shortlist.targets.filter(t => t.status === k).length;
+      return h('div', { class: n ? 'on' : '' }, h('b', {}, n), h('small', {}, label));
+    })),
+    active.length ? table([
+      { label: 'Target', render: r => linkPlayer(r.player_id, r.name) },
+      { label: 'Stage', render: r => statusPill(r.status) },
       { label: 'Price', align: 'r', render: r => fmt.eur(r.market_value_eur) },
-      { label: 'Max fee', align: 'r', render: r => r.max_fee_eur ? fmt.eur(r.max_fee_eur) : '–' },
-      { label: 'Report', render: r => r.report ? `${r.report.verdict} ${r.report.overall}/10` : h('span', { class: 'muted' }, 'none') },
-    ], shortlist.targets.filter(t => !['signed', 'rejected'].includes(t.status)).slice(0, 6)) : empty('Nothing on the shortlist yet.'))));
+      { label: 'Report', align: 'r', render: r => r.report ? `${r.report.verdict} ${r.report.overall}/10` : h('span', { class: 'muted' }, '–') },
+    ], active.slice(0, 5)) : empty('Nothing on the shortlist yet.'))));
 
   // sell candidates + activity
-  root.append(h('div', { class: 'grid g2', style: { marginTop: '16px' } },
-    card('Potential sales', { sub: 'Players worth reviewing because of valuation, contract, age or limited playing time', engine: 'pg',
-      right: h('a', { class: 'btn sm ghost', href: '#/squad' }, 'Review squad →') },
+  root.append(h('div', { class: 'grid g2' },
+    card('Players to move on', { sub: 'selling them would help fund the window',
+      right: h('a', { class: 'btn sm ghost', href: '#/squad' }, 'Squad audit', icon('arrow', 14)) },
     table([
-      { label: 'Player', render: r => linkPlayer(r.player_id, r.name) }, { label: 'Age', align: 'r', key: 'age' },
-      { label: 'Value', align: 'r', render: r => fmt.eur(r.market_value_eur) },
-      { label: 'Contract', render: r => contractText(r.contract_months) },
-      { label: 'Reason', render: r => h('small', { class: 'muted' }, r.reason) },
-    ], sells.slice(0, 6), { empty: 'No players currently need a sales review.' })),
-    card('Club activity', { sub: 'MongoDB capped collection; club entries are visible to your club’s staff only', engine: 'mongo' },
-      activity.length ? h('div', { class: 'feed' }, activity.map(a => h('div', { class: 'feed-row' },
-        h('span', { class: 'pill' }, a.action), h('span', {}, a.user || 'system'),
-        a.details && (a.details.player || a.details.name) ? h('span', { class: 'muted' }, a.details.player || a.details.name) : null,
-        a.details && a.details.to && a.details.from ? h('span', { class: 'muted' }, `${a.details.from} → ${a.details.to}`) : null,
-        h('span', { class: 'spacer' }), h('small', {}, fmt.ago(a.ts))))) : empty('No activity yet.'))));
+      { label: 'Player', render: r => h('div', {}, linkPlayer(r.player_id, r.name), h('small', { class: 'block muted' }, `${r.age} · ${contractLabel(r.contract_months)}`)) },
+      { label: 'Why', render: r => sellChip(r.reason) },
+      { label: 'Value', align: 'r', render: r => h('b', {}, fmt.eur(r.market_value_eur)) },
+    ], sells.slice(0, 5), { empty: 'No players currently need a sales review.' })),
+    card('Club activity', { sub: 'MongoDB capped collection; visible to your club’s staff only', engine: 'mongo' },
+      activity.length ? h('div', { class: 'feed' }, activity.slice(0, 6).map(a => h('div', { class: 'feed-row' },
+        h('span', { class: `feed-dot ${String(a.action).split('-')[0]}` }),
+        h('div', { class: 'grow' },
+          h('span', {}, humanAction(a.action), a.details && (a.details.player || a.details.name) ? h('b', {}, ` · ${a.details.player || a.details.name}`) : null),
+          h('small', { class: 'block muted' }, `${a.user || 'system'}${a.details && a.details.to && a.details.from ? ` · ${a.details.from} → ${a.details.to}` : ''}`)),
+        h('small', { class: 'muted' }, fmt.ago(a.ts))))) : empty('No activity yet.'))));
+}
+
+function kpi(label, value, sub, tone = '') {
+  return h('div', { class: `kpi ${tone}` }, h('small', {}, label), h('b', { title: String(value) }, value), h('span', {}, sub));
+}
+const SELL = [[/model thinks/, 'Overpriced', 'warn'], [/Contract ends/, 'Expiring', 'warn'], [/Ageing/, 'Value falling', ''], [/Barely used/, 'Barely used', '']];
+function sellChip(reason) {
+  const [, label, cls] = SELL.find(([re]) => re.test(reason || '')) || [null, reason, ''];
+  return h('span', { class: `verdict ${cls}`, title: reason }, label);
+}
+function contractLabel(m) {
+  if (m === null || m === undefined) return 'contract unknown';
+  return m <= 0 ? 'contract expired' : m < 24 ? `${m} months left` : `${fmt.num(m / 12, 1)} yrs left`;
+}
+function humanAction(action = '') {
+  const [what, verb] = action.split('-');
+  return verb ? `${what[0].toUpperCase()}${what.slice(1)} ${verb}` : action;
 }
 
 

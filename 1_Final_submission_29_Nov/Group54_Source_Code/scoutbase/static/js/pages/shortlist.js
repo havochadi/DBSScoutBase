@@ -52,12 +52,11 @@ export async function render(root) {
           h('small', { class: 'block muted' }, `${t.position} · ${t.age} · ${t.club_name || ''}`)),
         rating(t.rating)),
       h('div', { class: 'target-meta' },
-        h('span', { class: 'pill' }, `P${t.priority}`), t.role_code ? h('span', { class: 'pill' }, ROLE_LABEL[t.role_code]) : null,
+        h('span', { class: 'pill', title: 'Priority and the role he would fill' }, `P${t.priority}${t.role_code ? ' · ' + ROLE_LABEL[t.role_code] : ''}`),
         verdictChip(t.value_verdict),
         t.report ? h('span', { class: `pill ${t.report.verdict === 'Sign' ? 'good' : ''}`, title: `${t.report.reports} report(s)` },
-          `Report: ${t.report.verdict} ${t.report.overall}/10`) : h('span', { class: 'pill muted' }, 'no report yet'),
+          `${t.report.verdict} ${t.report.overall}/10`) : null,
         t.currently_injured ? h('span', { class: 'status bad' }, 'injured') : null),
-      aiRange({ low: t.ai_low_eur, predicted: t.ai_value_eur, high: t.ai_high_eur, market: t.market_value_eur }, { compact: true }),
       h('dl', { class: 'kv tight' },
         h('dt', {}, 'Price'), h('dd', {}, fmt.eur(t.market_value_eur), gain ? h('small', { class: gain > 0 ? 'delta-up' : 'delta-down' },
           ` ${gain > 0 ? '+' : ''}${fmt.eur(gain)} since added`) : null),
@@ -72,7 +71,7 @@ export async function render(root) {
         h('span', { class: 'spacer' }),
         h('button', { class: 'icon-btn', title: 'Edit', 'aria-label': `Edit ${t.name}`, onclick: () => edit(t) }, '✎'),
         h('button', { class: 'icon-btn', title: 'History', 'aria-label': `History of ${t.name}`, onclick: () => history(t) }, icon('activity', 15))),
-      h('small', { class: 'muted' }, `Added by ${t.added_by} · ${fmt.ago(t.added_at)} · moved ${fmt.ago(t.status_changed_at)}`));
+      h('small', { class: 'muted target-foot' }, `Added by ${t.added_by} · ${fmt.ago(t.added_at)} · moved ${fmt.ago(t.status_changed_at)}`));
   }
 
   async function move(t, to) {

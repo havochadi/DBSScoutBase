@@ -1,6 +1,6 @@
 // Squad audit: what the club has, where it is weak against its own league, and who to sell.
 import { api, auth } from '../api.js';
-import { h, fmt, card, table, tile, rating, linkPlayer, typeahead, avatar } from '../ui.js';
+import { h, fmt, card, table, rating, linkPlayer, typeahead, avatar } from '../ui.js';
 import { scatter, bars, chartBox } from '../charts.js';
 import { icon } from '../icons.js';
 import { routeParams } from '../app.js';
@@ -24,31 +24,32 @@ export async function render(root) {
     h('div', { class: 'page-head' },
       h('div', {}, h('small', { class: 'eyebrow' }, own ? 'Your club' : 'Squad audit'),
         h('h1', {}, c.name), h('p', {}, `${c.league_name || 'No league'}${c.country ? ' · ' + c.country : ''} · `,
-          'Every player under contract, judged on what decides a recruitment plan: age, contract, minutes, fitness and value.')),
+          'Every player under contract: age, contract, minutes, fitness and value.')),
       h('div', { class: 'actions' }, switchClub(), h('a', { class: 'btn primary', href: `#/recruit${own ? '' : '?club=' + club}` }, icon('target', 16), 'Find targets'))),
-    h('div', { class: 'grid g6', style: { marginBottom: '16px' } },
-      tile('Squad value', fmt.eur(s.squad_value_eur), `${s.first_team} first-team players`, 'pg'),
-      tile('AI fair value', fmt.eur(s.ai_value_eur), 'model estimate, same players', 'pg'),
-      tile('Average age', fmt.num(s.avg_age, 1), `${fmt.num(s.avg_age_weighted, 1)} weighted by starts`, 'pg'),
-      tile('Contracts ≤ 12 months', s.expiring_12m, 'leave for free unless renewed or sold', 'pg'),
-      tile('Aged 31+', s.over_31, 'first-team players', 'pg'),
-      tile('Currently injured', s.injured, `${s.loaned_out} out on loan`, 'pg')),
+    h('div', { class: 'kpi-strip', style: { marginBottom: '18px' } },
+      kpi('Squad value', fmt.eur(s.squad_value_eur), `AI fair value ${fmt.eur(s.ai_value_eur)} · ${s.first_team} players`),
+      kpi('Average age', fmt.num(s.avg_age, 1), `${s.over_31} aged 31+ · ${fmt.num(s.avg_age_weighted, 1)} by starts`),
+      kpi('Expiring contracts', s.expiring_12m, 'within 12 months', s.expiring_12m >= 5 ? 'warn' : ''),
+      kpi('Injured now', s.injured, `${s.loaned_out} out on loan`)),
   );
 
   // ---------------------------------------------------------------- needs
-  const top = needs.slice(0, 10);
-  root.append(card('Where the squad is weakest', {
-    sub: 'club_needs(): each role against a top-quarter side in the same league (window functions + percentile_disc)', engine: 'pg' },
-  h('div', { class: 'needs' }, top.map(n => h('div', { class: `need ${n.need_score >= 30 ? 'hot' : n.need_score >= 15 ? 'warm' : ''}` },
+  const needCard = n => h('div', { class: `need ${n.need_score >= 30 ? 'hot' : n.need_score >= 15 ? 'warm' : ''}` },
     h('div', { class: 'need-head' },
       h('b', {}, n.label), h('span', { class: 'need-score', title: 'Need score 0-100' }, n.need_score)),
     h('div', { class: 'bar-meter' }, h('i', { style: { width: `${Math.min(100, n.need_score)}%` } })),
     h('div', { class: 'need-meta' },
       n.best_name ? h('span', {}, 'Best: ', linkPlayer(n.best_player_id, n.best_name), ' ', rating(n.best_rating)) : h('span', {}, 'No natural option'),
       h('span', { class: 'muted' }, `league benchmark ${n.benchmark ?? '–'} · depth ${n.depth}`)),
-    n.reasons.length ? h('ul', { class: 'reasons' }, n.reasons.map(r => h('li', {}, r))) : h('p', { class: 'muted' }, 'Well covered.'),
+    n.reasons.length ? h('p', { class: 'need-reason', title: n.reasons.join('\n') }, n.reasons[0],
+      n.reasons.length > 1 ? h('span', { class: 'muted' }, ` +${n.reasons.length - 1} more`) : null) : h('p', { class: 'muted need-reason' }, 'Well covered.'),
     n.need_score >= 10 ? h('a', { class: 'panel-link', href: `#/recruit?role=${n.role_code}${own ? '' : '&club=' + club}` },
-      `Find ${/^[aeiou]/i.test(ROLE_LABEL[n.role_code]) ? 'an' : 'a'} ${ROLE_LABEL[n.role_code].toLowerCase()}`, icon('arrow', 14)) : null)))));
+      `Find ${/^[aeiou]/i.test(ROLE_LABEL[n.role_code]) ? 'an' : 'a'} ${ROLE_LABEL[n.role_code].toLowerCase()}`, icon('arrow', 14)) : null);
+  root.append(card('Where the squad is weakest', {
+    sub: 'club_needs(): each role against a top-quarter side in the same league (window functions + percentile_disc)', engine: 'pg' },
+  h('div', { class: 'needs' }, needs.slice(0, 5).map(needCard)),
+  needs.length > 5 ? h('details', { class: 'advanced' }, h('summary', {}, `Show all ${needs.length} positions`),
+    h('div', { class: 'needs' }, needs.slice(5).map(needCard))) : null));
 
   // ---------------------------------------------------------------- age profile + contracts
   const ageBox = chartBox(300), contractBox = chartBox(300);
@@ -75,13 +76,13 @@ export async function render(root) {
   // ---------------------------------------------------------------- sell candidates
   root.append(card('Sell candidates', { sub: 'Market above the AI range, expiring contracts with a fee still attached, ageing and falling, or barely used', engine: 'pg', style: { marginTop: '16px' } },
     table([
-      { label: 'Player', render: r => linkPlayer(r.player_id, r.name) }, { label: 'Pos', key: 'position' },
+      { label: 'Player', render: r => h('div', {}, linkPlayer(r.player_id, r.name), h('small', { class: 'block muted' }, r.position)) },
       { label: 'Age', align: 'r', key: 'age' }, { label: 'Rating', align: 'c', render: r => rating(r.rating) },
       { label: 'Market', align: 'r', render: r => fmt.eur(r.market_value_eur) },
       { label: 'AI value', align: 'r', render: r => fmt.eur(r.ai_value_eur) },
       { label: 'Contract', render: r => contractText(r.contract_months) },
-      { label: 'Why sell', render: r => h('span', { class: 'muted' }, r.reason) },
-    ], sells, { empty: 'No obvious sales.' })));
+      { label: 'Why sell', render: r => sellChip(r.reason) },
+    ], sells, { empty: 'No obvious sales.', limit: 6 })));
 
   // ---------------------------------------------------------------- full squad
   const byGroup = Object.entries(groups).map(([g, label]) => [label, squad.players.filter(p => p.position_group === g)]);
@@ -95,8 +96,19 @@ export async function render(root) {
       { label: 'Market', align: 'r', render: r => fmt.eur(r.market_value_eur) },
       { label: 'AI value', align: 'r', render: r => h('span', {}, fmt.eur(r.ai_value_eur), ' ', verdictChip(r.value_verdict)) },
       { label: 'Contract', render: r => contractText(r.contract_months) },
-      { label: 'Flags', render: r => r.flags.length ? h('div', { class: 'chips' }, r.flags.map(f => h('span', { class: `flag ${/sell|injur|falling/.test(f) ? 'warn' : ''}` }, f))) : '' },
+      { label: 'Flags', render: r => r.flags.length ? h('div', { class: 'chips', title: r.flags.join('\n') },
+        r.flags.slice(0, 2).map(f => h('span', { class: `flag ${/sell|injur|falling/.test(f) ? 'warn' : ''}` }, f.split(':')[0].replace(/\s*\(.*\)/, ''))),
+        r.flags.length > 2 ? h('span', { class: 'flag' }, `+${r.flags.length - 2}`) : null) : '' },
     ], rows)))));
+}
+
+function kpi(label, value, sub, tone = '') {
+  return h('div', { class: `kpi ${tone}` }, h('small', {}, label), h('b', { title: String(value) }, value), h('span', {}, sub));
+}
+const SELL = [[/model thinks/, 'Overpriced', 'warn'], [/Contract ends/, 'Expiring', 'warn'], [/Ageing/, 'Value falling', ''], [/Barely used/, 'Barely used', '']];
+function sellChip(reason) {
+  const [, label, cls] = SELL.find(([re]) => re.test(reason || '')) || [null, reason, ''];
+  return h('span', { class: `verdict ${cls}`, title: reason }, label);
 }
 
 function switchClub() {

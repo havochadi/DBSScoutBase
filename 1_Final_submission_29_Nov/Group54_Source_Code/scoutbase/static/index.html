@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="css/app.css">
   <script>
     try { const t = localStorage.getItem('sb-theme'); if (['dark', 'light'].includes(t)) document.documentElement.dataset.theme = t; } catch (e) {}
+    document.documentElement.dataset.tech = 'off';
+    try { if (localStorage.getItem('sb-tech') === 'on') document.documentElement.dataset.tech = 'on'; } catch (e) {}
   </script>
 </head>
 <body>
@@ -33,6 +35,9 @@
         <div class="topbar-right">
           <button class="btn ghost trace-btn" id="trace-btn" type="button" aria-controls="drawer" aria-expanded="false" aria-label="Under the hood" title="Show every SQL and MongoDB query behind this page">
             <span class="dot pg"></span><span class="dot mongo"></span> Under the hood <span class="count" id="trace-count">0</span>
+          </button>
+          <button class="tech-switch" id="tech-toggle" type="button" role="switch" aria-checked="false" title="Show which database and which query serves each panel">
+            <span class="knob" aria-hidden="true"></span><span class="lbl">DB details</span>
           </button>
           <button class="icon-btn theme-btn" id="theme-toggle" type="button" aria-label="Switch theme" title="Switch between light and dark"></button>
           <div id="user-slot"></div>
