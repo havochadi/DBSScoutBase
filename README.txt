@@ -25,6 +25,7 @@ FIRST: make the source-code zip
 3_Working_files              not for submission
         Group54_Final_Report.docx, Group54_Progress_Report.docx   editable versions
         Group54_Video_Script.pdf / .docx    recording plan, run sheet and script
+        demo_clips/                         the four demo clips embedded in the slides, as MP4s
         Group54_User_Manual.pdf             the manual inside the source-code zip
         report_sources.zip                  rebuilds the reports, slides and video
                                             script from the benchmark results
@@ -37,7 +38,8 @@ Before submitting
       python -m etl.data_quality and rebuild the documents: Appendix E of the final
       report quotes these figures.
     - Record the video. The script (3_Working_files/Group54_Video_Script.pdf) runs about
-      9 min 20 s. The app was restructured around a football manager's recruitment workflow
+      9 min including the 30 s skit; the demos are pre-recorded clips that play inside slides
+      8, 9, 10 and 13 (narrate over them). The app was restructured around a football manager's recruitment workflow
       (squad audit, target finder, AI fair value, shortlist pipeline, transfer plans): slides
       1, 2, 4-10, 13, 14 and 18 and their speaker notes changed. Before each take run
       python -m etl.seed_demo --reset so the demo starts from the same state.
